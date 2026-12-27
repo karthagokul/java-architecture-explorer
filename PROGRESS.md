@@ -8,7 +8,7 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 |---|---|---|---|---|
 | M0 | T01 | Define repository, supported platform and baseline requirements | P0 | **DONE** |
 | M0 | T02 | Bootstrap development environment on Windows and Linux | P0 | **DONE** |
-| M0 | T03 | Define toolchain discovery and configuration manager | P0 | TODO |
+| M0 | T03 | Define toolchain discovery and configuration manager | P0 | **DONE** |
 | M0 | T04 | Implement script-driven Java/Maven installation assistant | P0 | TODO |
 | M0 | T05 | Implement switchable Java/Maven analysis profiles | P0 | TODO |
 | M0 | T06 | Implement desktop shell and first-run wizard | P0 | TODO |
@@ -94,3 +94,30 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 - **Remaining issues:**
   - Live execution of `scripts/bootstrap.sh`, `scripts/run.sh`, and `scripts/test.sh` on a real Linux `x86_64` environment (Ubuntu/Debian/RHEL/VM) has not been executed from this Windows workstation yet (syntax and script contracts are verified; full Linux runtime execution is tracked for cross-platform milestone checks / `T31`).
   - Java/Maven toolchain discovery, guided acquisition, and Java 8/21 profiles are next in `T03`–`T05`.
+
+---
+
+### T03 — Define toolchain discovery and configuration manager
+
+- **Task ID:** `T03`
+- **Status:** `DONE`
+- **Implemented items:**
+  - Implemented per-user writable storage resolution in `src/java_architecture_explorer/setup/paths.py` (Windows `%LOCALAPPDATA%\JavaArchitectureExplorer\` and Linux XDG config/data directories, plus writable verification and `JAE_CONFIG_DIR`/`JAE_DATA_DIR` overrides).
+  - Implemented cross-platform discovery, actual-output validation, wrapper safety, and compatibility verification in `src/java_architecture_explorer/setup/toolchains.py`:
+    - Discovers Java and Maven candidates from explicit settings, `JAVA_HOME`/`MAVEN_HOME`/`M2_HOME`, `PATH`, app-managed tools directory, and standard OS locations, deduplicating while listing every valid and invalid candidate.
+    - Validates candidates strictly from actual `java -version`, `javac -version`, and `mvn -version` outputs (stripping ANSI codes, distinguishing `JDK` vs `JRE`, never trusting directory names).
+    - Detects project Maven wrappers (`mvnw` / `mvnw.cmd`) and parses `.mvn/wrapper/maven-wrapper.properties` without executing untrusted wrappers automatically (`trusted_for_execution=False`).
+    - Validates Java/Maven pairings (rejecting Maven 4.x on Java 8, target major mismatches, missing/invalid binaries, and live effective JVM mismatches via isolated subprocess env without mutating `os.environ`).
+  - Implemented atomic machine-local profile store in `src/java_architecture_explorer/setup/config_store.py` (`ToolchainProfile`, `AppConfig`, `ProfileConfigStore`, `ConfigStoreError`).
+  - Implemented `ToolchainManager` facade in `src/java_architecture_explorer/setup/manager.py` with manual folder selection, profile validation, and effective executable path formatting before analysis.
+  - Integrated toolchain discovery, manual registration (`--add-java`, `--add-maven`, `--project-root`), profile validation, and `ready_full` vs `ready_static_only` readiness reporting into `src/java_architecture_explorer/setup/cli.py`.
+  - Updated `README.md` and added 14 automated unit/executable-stub tests in `tests/unit/test_t03_toolchains.py`.
+- **Test commands:**
+  - `.\scripts\bootstrap.ps1 -Offline`
+  - `.\scripts\test.ps1 -v`
+- **Test results:**
+  - `.\scripts\bootstrap.ps1 -Offline`: exit code `0`, discovered real host JDK 8 (`[JDK 1.8.0_514 | Java 8 | standard_location] C:\Program Files\Eclipse Adoptium\jdk-8.0.514.1-hotspot\bin\java.exe`), cleanly reported sandbox-blocked `C:\tools\apache-maven-3.6.3\bin\mvn.cmd` as `[INVALID]` with actionable diagnostic, and reported `Readiness state : ready_static_only`.
+  - `.\scripts\test.ps1 -v`: exit code `0`, `41 passed, 4 skipped in 134.47s` (14/14 new T03 tests passed; 4 skipped are `TestLinuxBootstrapIntegration` on `win32`). Evidence saved to `.local_evidence/t03_test_results.txt`.
+- **Remaining issues:**
+  - Guided consent-based JDK/Maven download and verified installation assistant is next in `T04`.
+  - Dedicated Java 8 / Java 21 switchable profile runner workflow is next in `T05`.

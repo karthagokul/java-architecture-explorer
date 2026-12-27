@@ -3,18 +3,97 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from java_architecture_explorer.setup.environment import (
     EnvironmentReadiness,
     evaluate_environment,
     write_bootstrap_state,
 )
+from java_architecture_explorer.setup.manager import ToolchainManager
+from java_architecture_explorer.setup.paths import resolve_app_storage_paths
+from java_architecture_explorer.setup.toolchains import (
+    DiscoveryReport,
+    ToolchainCompatibilityResult,
+    validate_toolchain_combination,
+)
 
 
-def _format_human_summary(readiness: EnvironmentReadiness) -> str:
+def _compute_overall_readiness(
+    env_readiness: EnvironmentReadiness,
+    discovery: DiscoveryReport,
+    profile_validations: dict[str, ToolchainCompatibilityResult],
+) -> tuple[EnvironmentReadiness, list[str]]:
+    """Combine Python .venv readiness with Java/Maven discovery results."""
+    if env_readiness.readiness_state == "blocked":
+        return env_readiness, []
+
+    extra_notes: list[str] = []
+    has_compatible_profile = any(res.compatible for res in profile_validations.values())
+    has_compatible_discovered = False
+
+    if not has_compatible_profile and discovery.java_candidates and discovery.maven_candidates:
+        for java_cand in discovery.java_candidates:
+            for maven_cand in discovery.maven_candidates:
+                if maven_cand.is_wrapper:
+                    continue
+                combo = validate_toolchain_combination(
+                    java=java_cand,
+                    maven=maven_cand,
+                    run_live_maven_check=False,
+                )
+                if combo.compatible:
+                    has_compatible_discovered = True
+                    break
+            if has_compatible_discovered:
+                break
+
+    if has_compatible_profile or has_compatible_discovered:
+        new_state = "ready_full"
+        extra_notes.append(
+            "Valid Java and Maven toolchains detected. Full static and consent-gated Maven/JDK analysis supported."
+        )
+    else:
+        new_state = "ready_static_only"
+        missing_parts: list[str] = []
+        if not discovery.java_candidates:
+            missing_parts.append("Java/JDK")
+        if not discovery.maven_candidates:
+            missing_parts.append("Apache Maven")
+        if missing_parts:
+            extra_notes.append(
+                f"Missing verified toolchain(s): {', '.join(missing_parts)}. "
+                "Static-only analysis is ready; register local installations via --add-java / --add-maven "
+                "or install them via guided setup (T04)."
+            )
+        else:
+            extra_notes.append(
+                "Discovered Java and Maven installations are not mutually compatible. "
+                "Static-only analysis remains available."
+            )
+
+    filtered_diags = [
+        d for d in env_readiness.diagnostics if "T03-T05" not in d
+    ]
+    updated = dataclasses.replace(
+        env_readiness,
+        readiness_state=new_state,
+        diagnostics=tuple([*filtered_diags, *extra_notes]),
+    )
+    return updated, extra_notes
+
+
+def _format_human_summary(
+    readiness: EnvironmentReadiness,
+    storage_config_file: Path,
+    storage_tools_dir: Path,
+    discovery: DiscoveryReport,
+    profile_validations: dict[str, ToolchainCompatibilityResult],
+) -> str:
     lines = [
         "=== Java Architecture Explorer — Setup Readiness Summary ===",
         f"Repository root : {readiness.repo_root}",
@@ -22,6 +101,8 @@ def _format_human_summary(readiness: EnvironmentReadiness) -> str:
         f"Python          : {readiness.python_version} ({readiness.python_executable})",
         f"Project .venv   : {'yes' if readiness.in_project_venv else 'NO'}",
         f"Lockfile SHA256 : {readiness.lockfile_sha256 or 'MISSING'}",
+        f"User config     : {storage_config_file}",
+        f"Managed tools   : {storage_tools_dir}",
         f"Readiness state : {readiness.readiness_state}",
         "",
         "Dependency verification:",
@@ -31,6 +112,53 @@ def _format_human_summary(readiness: EnvironmentReadiness) -> str:
         version_part = f" ({check.version})" if check.version else ""
         error_part = f" — {check.error}" if check.error else ""
         lines.append(f"  [{status}] {check.module_name}{version_part}{error_part}")
+
+    lines.append("")
+    lines.append(f"Discovered Java installations ({len(discovery.java_candidates)} valid):")
+    if discovery.java_candidates:
+        for item in discovery.java_candidates:
+            lines.append(
+                f"  [{item.kind} {item.raw_version} | Java {item.major_version} | {item.source}] "
+                f"{item.java_executable}"
+            )
+    else:
+        lines.append("  (none detected)")
+    for bad in discovery.invalid_java_candidates:
+        lines.append(f"  [INVALID | {bad.source}] {bad.home_dir}: {'; '.join(bad.diagnostics)}")
+
+    lines.append("")
+    lines.append(f"Discovered Maven installations ({len(discovery.maven_candidates)} valid):")
+    if discovery.maven_candidates:
+        for item in discovery.maven_candidates:
+            if item.is_wrapper:
+                ver_label = item.wrapper_properties_version or "unverified"
+                lines.append(
+                    f"  [WRAPPER {ver_label} | NOT EXECUTED | {item.source}] {item.mvn_executable}"
+                )
+            else:
+                jvm_label = f"JVM {item.effective_java_version}" if item.effective_java_version else "JVM unknown"
+                lines.append(
+                    f"  [Maven {item.version} | {jvm_label} | {item.source}] {item.mvn_executable}"
+                )
+    else:
+        lines.append("  (none detected)")
+    for bad in discovery.invalid_maven_candidates:
+        lines.append(
+            f"  [INVALID | {bad.source}] {bad.mvn_executable or bad.home_dir}: {'; '.join(bad.diagnostics)}"
+        )
+
+    if discovery.project_wrappers:
+        lines.append("")
+        lines.append("Detected project Maven wrappers (not executed automatically):")
+        for wrapper in discovery.project_wrappers:
+            ver_label = wrapper.wrapper_properties_version or "unknown version"
+            lines.append(f"  [WRAPPER {ver_label}] {wrapper.mvn_executable}")
+
+    if profile_validations:
+        lines.append("")
+        lines.append("Configured profiles & effective executables:")
+        for prof_name, res in sorted(profile_validations.items()):
+            lines.append(ToolchainManager.format_effective_executables(prof_name, res))
 
     if readiness.diagnostics:
         lines.append("")
@@ -49,13 +177,48 @@ def build_parser() -> argparse.ArgumentParser:
     """Create argument parser for the shared setup engine."""
     parser = argparse.ArgumentParser(
         prog="python -m java_architecture_explorer.setup",
-        description="Shared setup and environment verification engine for Java Architecture Explorer.",
+        description="Shared setup, toolchain discovery, and readiness engine for Java Architecture Explorer.",
     )
     parser.add_argument(
         "--repo-root",
         type=Path,
         default=Path.cwd(),
         help="Path to the Java Architecture Explorer repository root.",
+    )
+    parser.add_argument(
+        "--project-root",
+        type=Path,
+        default=None,
+        help="Optional Java/Maven project root to inspect for Maven wrappers (without executing them).",
+    )
+    parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=None,
+        help="Override per-user configuration directory.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Override per-user data/tools directory.",
+    )
+    parser.add_argument(
+        "--add-java",
+        action="append",
+        default=[],
+        help="Validate and register a manual Java/JDK folder or executable.",
+    )
+    parser.add_argument(
+        "--add-maven",
+        action="append",
+        default=[],
+        help="Validate and register a manual Maven folder, executable, or wrapper (without executing wrappers).",
+    )
+    parser.add_argument(
+        "--no-standard-locations",
+        action="store_true",
+        help="Skip scanning standard OS JDK/Maven installation directories.",
     )
     parser.add_argument(
         "--offline",
@@ -71,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         dest="as_json",
         action="store_true",
-        help="Emit machine-readable JSON readiness output.",
+        help="Emit machine-readable JSON readiness and discovery output.",
     )
     parser.add_argument(
         "--no-write-state",
@@ -82,21 +245,80 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the shared setup engine and return 0 when ready or 2 when blocked."""
+    """Run the shared setup engine and return 0 when ready or non-zero on failure/blocked."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    readiness = evaluate_environment(args.repo_root)
+    storage = resolve_app_storage_paths(
+        config_dir_override=args.config_dir,
+        data_dir_override=args.data_dir,
+    )
+    manager = ToolchainManager(storage_paths=storage)
 
-    if readiness.readiness_state != "blocked" and readiness.in_project_venv and not args.no_write_state:
-        write_bootstrap_state(args.repo_root, readiness)
+    registration_errors: list[str] = []
+    for raw_java in args.add_java:
+        res = manager.select_manual_java(raw_java, persist=True)
+        if not res.valid:
+            registration_errors.append(f"--add-java '{raw_java}': {'; '.join(res.diagnostics)}")
+
+    for raw_maven in args.add_maven:
+        res = manager.select_manual_maven(raw_maven, persist=True, allow_execute_wrapper=False)
+        if not res.valid:
+            registration_errors.append(f"--add-maven '{raw_maven}': {'; '.join(res.diagnostics)}")
+
+    env_readiness = evaluate_environment(args.repo_root)
+    discovery = manager.discover(
+        project_root=args.project_root,
+        include_standard_locations=not args.no_standard_locations,
+    )
+
+    cfg = manager.load_config()
+    profile_validations: dict[str, ToolchainCompatibilityResult] = {
+        name: manager.validate_profile(profile, run_live_maven_check=True)
+        for name, profile in cfg.profiles.items()
+    }
+
+    final_readiness, _ = _compute_overall_readiness(env_readiness, discovery, profile_validations)
+
+    if (
+        final_readiness.readiness_state != "blocked"
+        and final_readiness.in_project_venv
+        and not args.no_write_state
+    ):
+        write_bootstrap_state(args.repo_root, final_readiness)
 
     if args.as_json:
-        print(json.dumps(readiness.to_dict(), indent=2))
+        payload: dict[str, Any] = final_readiness.to_dict()
+        payload["storage"] = {
+            "config_dir": str(storage.config_dir),
+            "config_file": str(storage.config_file),
+            "tools_dir": str(storage.tools_dir),
+        }
+        payload["toolchains"] = discovery.to_dict()
+        payload["profiles"] = {
+            name: res.to_dict() for name, res in sorted(profile_validations.items())
+        }
+        if registration_errors:
+            payload["registration_errors"] = registration_errors
+        print(json.dumps(payload, indent=2))
     else:
-        print(_format_human_summary(readiness))
+        print(
+            _format_human_summary(
+                final_readiness,
+                storage.config_file,
+                storage.tools_dir,
+                discovery,
+                profile_validations,
+            )
+        )
+        if registration_errors:
+            print("\nManual registration errors:", file=sys.stderr)
+            for err in registration_errors:
+                print(f"  - {err}", file=sys.stderr)
 
-    return 0 if readiness.readiness_state != "blocked" else 2
+    if registration_errors:
+        return 3
+    return 0 if final_readiness.readiness_state != "blocked" else 2
 
 
 if __name__ == "__main__":

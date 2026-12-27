@@ -71,7 +71,10 @@ class TestWindowsBootstrapIntegration:
         result = _run_ps1(REPO_ROOT / "scripts" / "bootstrap.ps1", ["-Offline"])
         assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
         assert "already valid and up-to-date" in result.stdout
-        assert "Readiness state : ready_static_only" in result.stdout
+        assert (
+            "Readiness state : ready_static_only" in result.stdout
+            or "Readiness state : ready_full" in result.stdout
+        )
         # Global environment variables remain unchanged
         assert os.environ.get("PATH", "") == env_before["PATH"]
         assert os.environ.get("JAVA_HOME", "") == env_before["JAVA_HOME"]

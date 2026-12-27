@@ -87,14 +87,29 @@ def test_linux_gui_remediation_hint_detects_missing_qt_libs() -> None:
     assert linux_gui_remediation_hint("ImportError: some unrelated error") is None
 
 
-def test_setup_cli_json_output_and_exit_code(capsys: pytest.CaptureFixture[str]) -> None:
-    code = setup_cli.main(["--repo-root", str(REPO_ROOT), "--json", "--no-write-state"])
+def test_setup_cli_json_output_and_exit_code(
+    capsys: pytest.CaptureFixture[str], tmp_path: pathlib.Path
+) -> None:
+    code = setup_cli.main(
+        [
+            "--repo-root",
+            str(REPO_ROOT),
+            "--config-dir",
+            str(tmp_path / "cfg"),
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--no-standard-locations",
+            "--json",
+            "--no-write-state",
+        ]
+    )
     assert code == 0
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
-    assert payload["readiness_state"] == "ready_static_only"
+    assert payload["readiness_state"] in {"ready_static_only", "ready_full"}
     assert payload["in_project_venv"] is True
     assert payload["python_supported"] is True
+    assert "toolchains" in payload
 
 
 def test_all_six_platform_scripts_exist_and_follow_contracts() -> None:

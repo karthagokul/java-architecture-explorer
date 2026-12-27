@@ -8,6 +8,7 @@ Currently implementing **M0 — Foundation and self-configuration** strictly in 
 
 - **T01 (DONE):** Repository skeleton, platform support matrix, toolchain acquisition policy, design decisions, and test policy.
 - **T02 (DONE):** Project-local `.venv` bootstrap, pinned `requirements.lock`, shared Python setup engine (`java_architecture_explorer.setup`), and Windows/Linux `bootstrap`/`run`/`test` scripts.
+- **T03 (DONE):** Cross-platform Java/Maven discovery, actual-output executable validation (JDK vs JRE, Maven version & effective JVM), safe non-executing Maven wrapper detection, compatibility validation, and per-user machine-local profile store.
 
 ## Key Principles
 
