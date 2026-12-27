@@ -118,3 +118,16 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
   - Live execution of `scripts/bootstrap.sh`, `scripts/run.sh`, and `scripts/test.sh` on a physical or VM Linux `x86_64` machine (cannot be executed natively on this Windows host without a Linux VM).
   - Optional spot-check against the external Synthetic Java Upgrade repository path when supplied locally.
   - Git commit/push and v1.0.0 release tag await user request.
+
+---
+
+### UI & Light Theme Polish + Live `synthetic-java-upgrade` Verification
+
+- **Issues diagnosed & fixed from live screenshot:**
+  1. Clicking **Run Static Analysis** previously left the window on Tab 1 (`Setup & Readiness`); now automatically switches to Tab 2 (`Project & Dependencies`), shows a wait cursor + status update, supports pressing `Enter` in the Project Root field, and triggers analysis automatically after `Browse...`.
+  2. `Compiler config: Not analyzed` occurred because child modules didn't inherit `pluginManagement` compiler settings from local parent POMs (`java-compat-lab-parent`) and `MainWindow` picked the alphabetically first module; fixed local `pluginManagement` inheritance in `analyzers/pom_parser.py` and selected the first module with compiler config in `MainWindow`.
+  3. Replaced placeholder Tabs 4, 5, and 6 with full interactive Qt widgets (`ArtifactsAndCodeWidget`, `CompatibilityAndWebLogicWidget`, `SnapshotsAndReportsWidget` in `ui/analysis_views.py`).
+  4. Added an explicit cross-platform PySide6 Fusion **Light Theme** (`ui/theme.py`, applied in `app.py`) plus matching light Cytoscape.js graph theme (`ui/graph_view.py`), and escaped literal `&` as `&&` in Qt tab/group labels.
+- **Live read-only verification on `C:\workspace\synthetic-java-upgrade`:**
+  - Active tab switched to `2. Project & Dependencies`, `Compiler config: source=1.8, target=1.8`, `Observed bytecode: 45, 46, 47, 48, 49, 50, 51, 52, 53`, 6 Maven modules, 65 declared dependencies, 120 inspected archives/nested JARs, 1,706 duplicate classes, 6 integration technologies, and WebLogic descriptors (`web.xml`, `weblogic.xml`, context roots `/compatibility`, `/lab`).
+- **Regression test results:** `.\scripts\test.ps1 tests/integration/test_m1_maven_explorer.py tests/integration/test_m2_architecture_validation.py tests/unit/test_t06_t07_gui_and_safety.py -v` → **`15 passed in 25.62s`** (exit code `0`).

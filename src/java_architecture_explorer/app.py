@@ -68,10 +68,12 @@ def main(argv: list[str] | None = None) -> int:
 
     from java_architecture_explorer.setup.paths import resolve_app_storage_paths
     from java_architecture_explorer.ui.main_window import MainWindow
+    from java_architecture_explorer.ui.theme import apply_light_theme
 
     if QApplication.instance() is None:
         QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    apply_light_theme(app)
     storage = resolve_app_storage_paths(
         config_dir_override=args.config_dir,
         data_dir_override=args.data_dir,

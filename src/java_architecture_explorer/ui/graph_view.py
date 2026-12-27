@@ -99,9 +99,9 @@ def build_offline_cytoscape_html(
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;" />
 <title>Java Architecture Explorer Graph</title>
 <style>
-  html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; overflow: hidden; }}
-  #banner {{ padding: 6px 12px; font-size: 12px; background: #1e293b; border-bottom: 1px solid #334155; }}
-  #cy {{ width: 100%; height: calc(100% - 30px); }}
+  html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; font-family: system-ui, sans-serif; background: #ffffff; color: #0f172a; overflow: hidden; }}
+  #banner {{ padding: 6px 12px; font-size: 12px; background: #f1f5f9; color: #1e293b; border-bottom: 1px solid #cbd5e1; }}
+  #cy {{ width: 100%; height: calc(100% - 30px); background: #ffffff; }}
 </style>
 <script>{js_bundle}</script>
 </head>
@@ -116,16 +116,16 @@ def build_offline_cytoscape_html(
   const cy = cytoscape({{
     container: document.getElementById('cy'),
     elements: [...payload.elements.nodes, ...payload.elements.edges],
-    layout: {{ name: layoutName, directed: true, padding: 20 }},
+    layout: {{ name: layoutName, directed: true, padding: 24 }},
     style: [
-      {{ selector: 'node', style: {{ 'label': 'data(label)', 'font-size': 10, 'color': '#f8fafc', 'text-valign': 'center', 'background-color': '#3b82f6', 'width': 28, 'height': 28 }} }},
-      {{ selector: 'node[node_type="module"]', style: {{ 'shape': 'round-rectangle', 'background-color': '#10b981', 'width': 44, 'height': 30 }} }},
-      {{ selector: 'node[node_type="library"]', style: {{ 'shape': 'ellipse', 'background-color': '#6366f1' }} }},
-      {{ selector: 'edge', style: {{ 'width': 1.5, 'line-color': '#64748b', 'target-arrow-color': '#64748b', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' }} }},
-      {{ selector: 'edge[edge_type="internal_module"]', style: {{ 'line-color': '#10b981', 'target-arrow-color': '#10b981', 'width': 2.2 }} }},
-      {{ selector: 'edge[scope="provided"]', style: {{ 'line-style': 'dashed', 'line-color': '#f59e0b', 'target-arrow-color': '#f59e0b' }} }},
-      {{ selector: '.highlighted', style: {{ 'background-color': '#f97316', 'line-color': '#f97316', 'target-arrow-color': '#f97316', 'width': 3 }} }},
-      {{ selector: '.dimmed', style: {{ 'opacity': 0.18 }} }}
+      {{ selector: 'node', style: {{ 'label': 'data(label)', 'font-size': 10, 'color': '#0f172a', 'text-valign': 'bottom', 'text-margin-y': 4, 'background-color': '#3b82f6', 'border-width': 1, 'border-color': '#1d4ed8', 'width': 26, 'height': 26 }} }},
+      {{ selector: 'node[node_type="module"]', style: {{ 'shape': 'round-rectangle', 'background-color': '#10b981', 'border-color': '#047857', 'width': 44, 'height': 28, 'font-weight': 'bold' }} }},
+      {{ selector: 'node[node_type="library"]', style: {{ 'shape': 'ellipse', 'background-color': '#6366f1', 'border-color': '#4338ca' }} }},
+      {{ selector: 'edge', style: {{ 'width': 1.5, 'line-color': '#94a3b8', 'target-arrow-color': '#64748b', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' }} }},
+      {{ selector: 'edge[edge_type="internal_module"]', style: {{ 'line-color': '#059669', 'target-arrow-color': '#059669', 'width': 2.2 }} }},
+      {{ selector: 'edge[scope="provided"]', style: {{ 'line-style': 'dashed', 'line-color': '#d97706', 'target-arrow-color': '#d97706' }} }},
+      {{ selector: '.highlighted', style: {{ 'background-color': '#ea580c', 'line-color': '#ea580c', 'target-arrow-color': '#ea580c', 'width': 3 }} }},
+      {{ selector: '.dimmed', style: {{ 'opacity': 0.16 }} }}
     ]
   }});
   window.__jaeCy = cy;

@@ -668,6 +668,12 @@ def parse_pom_files(
         plugin_mgmt = _parse_plugins_block(
             pm_plugins_el, f"{rel_str}#pluginManagement", managed=True, props=resolved_props, managed_versions=managed_versions
         )
+        # Inherit parent pluginManagement entries not overridden locally (preserving original provenance)
+        if parent_parsed is not None and parent_parsed.plugin_management:
+            local_pm_gas = {p.ga for p in plugin_mgmt}
+            inherited_pm = [p for p in parent_parsed.plugin_management if p.ga not in local_pm_gas]
+            plugin_mgmt = [*inherited_pm, *plugin_mgmt]
+
         build_plugins = _parse_plugins_block(
             build_plugins_el, f"{rel_str}#build/plugins", managed=False, props=resolved_props, managed_versions=managed_versions
         )

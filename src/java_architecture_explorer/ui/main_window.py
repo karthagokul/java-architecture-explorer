@@ -30,17 +30,54 @@ from PySide6.QtWidgets import (
 
 from java_architecture_explorer import __version__
 from java_architecture_explorer.analyzers.archive_inspector import (
+    ArchiveInventory,
     discover_project_artifacts,
     inspect_archive_file,
 )
-from java_architecture_explorer.analyzers.build_config import build_configuration_inventory
-from java_architecture_explorer.analyzers.bytecode_inspector import analyze_bytecode_and_duplicates
-from java_architecture_explorer.analyzers.pom_parser import parse_pom_files
-from java_architecture_explorer.analyzers.project_discovery import discover_maven_project
+from java_architecture_explorer.analyzers.build_config import (
+    ModuleBuildInventory,
+    build_configuration_inventory,
+)
+from java_architecture_explorer.analyzers.bytecode_inspector import (
+    BytecodeSummary,
+    analyze_bytecode_and_duplicates,
+)
+from java_architecture_explorer.analyzers.integration_scanner import (
+    discover_integration_technologies,
+)
+from java_architecture_explorer.analyzers.java_source_scanner import scan_java_sources
+from java_architecture_explorer.analyzers.java_version_workflow import run_java_version_inspection
+from java_architecture_explorer.analyzers.maven_resolver import (
+    MAVEN_NON_SANDBOX_WARNING,
+    run_maven_resolution,
+)
+from java_architecture_explorer.analyzers.pom_parser import ParsedPom, parse_pom_files
+from java_architecture_explorer.analyzers.project_discovery import (
+    ProjectStructure,
+    discover_maven_project,
+)
+from java_architecture_explorer.analyzers.runtime_importer import import_runtime_evidence
+from java_architecture_explorer.analyzers.weblogic_inspector import inspect_weblogic_descriptors
+from java_architecture_explorer.core.evidence import (
+    ObservationStatus,
+    RunState,
+    compute_source_fingerprint,
+)
+from java_architecture_explorer.core.subprocess_runner import ConsentGate
 from java_architecture_explorer.graph.dependency_graph import DeclaredDependencyGraph
 from java_architecture_explorer.setup.catalog import (
     ToolchainArtifact,
     manual_installation_instructions,
+)
+from java_architecture_explorer.storage.snapshot_store import (
+    AnalysisSnapshot,
+    SnapshotStore,
+    create_snapshot,
+)
+from java_architecture_explorer.ui.analysis_views import (
+    ArtifactsAndCodeWidget,
+    CompatibilityAndWebLogicWidget,
+    SnapshotsAndReportsWidget,
 )
 from java_architecture_explorer.ui.explorer_views import ProjectExplorerWidget
 from java_architecture_explorer.ui.graph_view import GraphExplorerWidget
@@ -80,6 +117,7 @@ class MainWindow(QMainWindow):
         self.toolchain_manager = ToolchainManager(storage_paths=self.storage_paths)
         self.installer = ToolchainInstaller(self.toolchain_manager)
         self.profile_manager = ProfileSwitchManager(self.toolchain_manager)
+        self.snapshot_store = SnapshotStore(storage_paths=self.storage_paths)
 
         self.static_only_acknowledged: bool = False
         self.current_readiness_state: str = "ready_static_only"
@@ -90,6 +128,14 @@ class MainWindow(QMainWindow):
             maven_jvm_runtime_path=None,
         )
         self._analysis_callbacks: dict[str, Callable[[], None]] = {}
+        self._last_project_root: Path | None = None
+        self._last_structure: ProjectStructure | None = None
+        self._last_parsed_poms: dict[str, ParsedPom] = {}
+        self._last_build_inv: dict[str, ModuleBuildInventory] = {}
+        self._last_artifact_paths: tuple[Path, ...] = ()
+        self._last_inventories: list[ArchiveInventory] = []
+        self._last_bytecode: BytecodeSummary | None = None
+        self._last_snapshot: AnalysisSnapshot | None = None
 
         self.setWindowTitle(f"Java Architecture Explorer {__version__}")
         self.resize(1280, 820)
@@ -152,6 +198,7 @@ class MainWindow(QMainWindow):
         proj_label = QLabel("&Project Root:")
         self.project_path_edit = QLineEdit()
         self.project_path_edit.setPlaceholderText("Select root folder of a Java/Maven project (read-only)")
+        self.project_path_edit.returnPressed.connect(self._trigger_static_analysis)
         proj_label.setBuddy(self.project_path_edit)
         self.browse_project_btn = QPushButton("&Browse...")
         self.browse_project_btn.clicked.connect(self.browse_project_folder)
@@ -162,6 +209,7 @@ class MainWindow(QMainWindow):
         self.profile_combo.currentTextChanged.connect(self._on_profile_selected)
 
         self.run_static_btn = QPushButton("Run Static Analysis")
+        self.run_static_btn.setObjectName("primaryButton")
         self.run_static_btn.clicked.connect(self._trigger_static_analysis)
 
         proj_row.addWidget(proj_label)
@@ -194,27 +242,33 @@ class MainWindow(QMainWindow):
         self.graph_view = GraphExplorerWidget(self)
         self.graph_tab = self.graph_view
         self.explorer_view.dependencySelected.connect(self.graph_view.highlight_library_paths)
-        self.artifacts_tab = self._build_placeholder_tab(
-            "Artifacts, Bytecode & Integrations",
-            "JAR/WAR/EAR inspection, duplicate classes, bytecode versions (52/65), and integration indicators.",
+
+        self.artifacts_view = ArtifactsAndCodeWidget(self)
+        self.artifacts_tab = self.artifacts_view
+
+        self.compat_view = CompatibilityAndWebLogicWidget(self)
+        self.compat_view.bind_handlers(
+            on_run_maven=self.run_authorized_maven_resolution,
+            on_run_jdk_compat=self.run_authorized_jdk_compatibility,
+            on_import_runtime=self.import_runtime_evidence_files,
         )
-        self.compat_tab = self._build_placeholder_tab(
-            "Java Compatibility & WebLogic Evidence",
-            "Consent-gated jdeps/jdeprscan inspection, WebLogic descriptors, and optional runtime evidence.",
+        self.compat_tab = self.compat_view
+
+        self.snapshots_view = SnapshotsAndReportsWidget(
+            self.snapshot_store,
+            get_current_snapshot=lambda: self._last_snapshot,
+            parent=self,
         )
-        self.snapshots_tab = self._build_placeholder_tab(
-            "Snapshots, Comparison & Export",
-            "Save SQLite snapshots, compare Java 8 vs Java 21 runs, and export HTML/JSON/CSV reports.",
-        )
+        self.snapshots_tab = self.snapshots_view
         self.settings_tab = self._build_settings_tab()
 
-        self.tabs.addTab(self.wizard_tab, "1. &Setup & Readiness")
-        self.tabs.addTab(self.explorer_tab, "2. &Project & Dependencies")
-        self.tabs.addTab(self.graph_tab, "3. &Graph")
-        self.tabs.addTab(self.artifacts_tab, "4. &Artifacts & Code")
-        self.tabs.addTab(self.compat_tab, "5. &Compatibility & WebLogic")
-        self.tabs.addTab(self.snapshots_tab, "6. S&napshots & Reports")
-        self.tabs.addTab(self.settings_tab, "7. Se&ttings")
+        self.tabs.addTab(self.wizard_tab, "1. Setup && Readiness")
+        self.tabs.addTab(self.explorer_tab, "2. Project && Dependencies")
+        self.tabs.addTab(self.graph_tab, "3. Graph")
+        self.tabs.addTab(self.artifacts_tab, "4. Artifacts && Code")
+        self.tabs.addTab(self.compat_tab, "5. Compatibility && WebLogic")
+        self.tabs.addTab(self.snapshots_tab, "6. Snapshots && Reports")
+        self.tabs.addTab(self.settings_tab, "7. Settings")
 
         root_layout.addWidget(self.tabs, stretch=1)
         self.setCentralWidget(central)
@@ -266,7 +320,7 @@ class MainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        left_box = QGroupBox("Discovered Toolchains & Readiness Details")
+        left_box = QGroupBox("Discovered Toolchains && Readiness Details")
         left_layout = QVBoxLayout(left_box)
         self.setup_summary_text = QTextEdit()
         self.setup_summary_text.setReadOnly(True)
@@ -351,51 +405,231 @@ class MainWindow(QMainWindow):
             return
         proj_txt = self.project_path_edit.text().strip()
         if not proj_txt or not Path(proj_txt).is_dir():
-            self.explorer_view.set_view_state("empty", "Select a valid Maven project folder first.")
+            self.tabs.setCurrentWidget(self.explorer_tab)
+            self.explorer_view.set_view_state(
+                "empty", f"Folder not found: '{proj_txt or '(empty)'}'. Select a valid Maven project folder."
+            )
+            QMessageBox.warning(
+                self,
+                "Invalid Project Folder",
+                f"The specified project folder does not exist:\n{proj_txt or '(empty)'}",
+            )
             return
+        self.set_project_root(proj_txt)
         self.run_static_analysis_for_project(Path(proj_txt))
 
     def run_static_analysis_for_project(self, project_root: Path) -> None:
-        """Execute read-only static POM, graph, and artifact inspection and populate UI views."""
-        self.explorer_view.set_view_state("loading", f"Scanning '{project_root}' read-only...")
-        structure = discover_maven_project(project_root)
-        pom_paths = [Path(m.pom_path) for m in structure.reactor_modules]
-        parsed = parse_pom_files(pom_paths, project_root)
-        dep_graph = DeclaredDependencyGraph.from_parsed_poms(parsed)
-        build_inv = build_configuration_inventory(parsed)
+        """Execute read-only static POM, graph, artifact, source, integration, and WebLogic scan."""
+        from PySide6.QtWidgets import QApplication
 
-        artifact_paths = discover_project_artifacts(project_root)
-        inventories = [inspect_archive_file(p) for p in artifact_paths]
-        bc_summary = analyze_bytecode_and_duplicates(inventories)
+        resolved_root = project_root.expanduser().resolve()
+        self._last_project_root = resolved_root
+        self.tabs.setCurrentWidget(self.explorer_tab)
+        self.explorer_view.set_view_state("loading", f"Scanning '{resolved_root}' read-only...")
+        self.statusBar().showMessage(f"Running static analysis on {resolved_root}...")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
+        try:
+            active_profs = (
+                self.current_context.profile.active_maven_profiles
+                if self.current_context is not None
+                else ()
+            )
+            structure = discover_maven_project(resolved_root, active_profiles=active_profs)
+            # Parse reactor modules when present, or fall back to all discovered POMs so nested projects still work
+            modules_to_parse = (
+                structure.reactor_modules if structure.reactor_modules else structure.all_modules()
+            )
+            pom_paths = [Path(m.pom_path) for m in modules_to_parse]
+            parsed = parse_pom_files(pom_paths, resolved_root, active_profiles=active_profs)
+            dep_graph = DeclaredDependencyGraph.from_parsed_poms(parsed)
+            build_inv = build_configuration_inventory(parsed, active_profiles=active_profs)
 
-        self.explorer_view.load_project_data(
-            structure,
-            parsed,
-            state="complete" if structure.reactor_modules else "partial",
-            state_note=(
-                f"Static scan finished ({len(structure.reactor_modules)} reactor modules, "
-                f"{len(inventories)} artifacts inspected)."
-            ),
-        )
-        self.graph_view.set_graph_elements(
-            dep_graph.to_cytoscape_elements(), is_static_only=True
-        )
+            artifact_paths = discover_project_artifacts(resolved_root)
+            inventories = [inspect_archive_file(p) for p in artifact_paths]
+            bc_summary = analyze_bytecode_and_duplicates(inventories)
+            src_analysis = scan_java_sources(resolved_root)
+            integrations = discover_integration_technologies(
+                resolved_root, source_analysis=src_analysis, parsed_poms=parsed
+            )
+            weblogic_res = inspect_weblogic_descriptors(resolved_root, parsed_poms=parsed)
 
-        # Update three-way runtime distinction banner
-        first_comp = next((inv.declared_compiler for inv in build_inv.values()), None)
-        self.update_runtime_distinction(
-            maven_jvm_version=self.current_runtime_distinction.maven_jvm_version,
-            maven_jvm_major=self.current_runtime_distinction.maven_jvm_major,
-            maven_jvm_runtime_path=self.current_runtime_distinction.maven_jvm_runtime_path,
-            compiler_source=first_comp.source if first_comp else None,
-            compiler_target=first_comp.target if first_comp else None,
-            compiler_release=first_comp.release if first_comp else None,
-            observed_bytecode_majors=tuple(sorted(bc_summary.major_version_counts.keys())),
+            self._last_structure = structure
+            self._last_parsed_poms = parsed
+            self._last_build_inv = build_inv
+            self._last_artifact_paths = artifact_paths
+            self._last_inventories = inventories
+            self._last_bytecode = bc_summary
+
+            # Populate Tabs 2, 3, 4, and 5
+            mod_count = len(structure.reactor_modules) or len(structure.all_modules())
+            dep_count = sum(len(p.dependencies) for p in parsed.values())
+            state_label = "complete" if modules_to_parse else "partial"
+            state_note = (
+                f"Static scan finished: {mod_count} modules, {dep_count} declared dependencies, "
+                f"{len(inventories)} artifacts, {src_analysis.files_scanned} Java files."
+                if modules_to_parse
+                else f"No Maven pom.xml files found under '{resolved_root}' ({len(inventories)} artifacts, {src_analysis.files_scanned} Java files)."
+            )
+            self.explorer_view.load_project_data(
+                structure, parsed, state=state_label, state_note=state_note
+            )
+            self.graph_view.set_graph_elements(
+                dep_graph.to_cytoscape_elements(), is_static_only=True
+            )
+            self.artifacts_view.load_results(inventories, bc_summary, src_analysis, integrations)
+            self.compat_view.load_weblogic(weblogic_res)
+
+            # Pick first module that defines compiler source/target/release (inherited or declared)
+            chosen_comp = next(
+                (
+                    inv.declared_compiler
+                    for inv in build_inv.values()
+                    if inv.declared_compiler.source
+                    or inv.declared_compiler.target
+                    or inv.declared_compiler.release
+                ),
+                None,
+            )
+            self.update_runtime_distinction(
+                maven_jvm_version=self.current_runtime_distinction.maven_jvm_version,
+                maven_jvm_major=self.current_runtime_distinction.maven_jvm_major,
+                maven_jvm_runtime_path=self.current_runtime_distinction.maven_jvm_runtime_path,
+                compiler_source=chosen_comp.source if chosen_comp else None,
+                compiler_target=chosen_comp.target if chosen_comp else None,
+                compiler_release=chosen_comp.release if chosen_comp else None,
+                observed_bytecode_majors=tuple(sorted(bc_summary.major_version_counts.keys())),
+            )
+
+            # Prepare an in-memory snapshot ready for Save Snapshot / Export
+            self._last_snapshot = create_snapshot(
+                project_name=resolved_root.name,
+                source_fingerprint=compute_source_fingerprint(resolved_root),
+                profile_name=self.profile_combo.currentText(),
+                run_state=RunState.COMPLETE if modules_to_parse else RunState.PARTIAL,
+                tool_versions={
+                    "maven_jvm": self.current_runtime_distinction.maven_jvm_version or "static_only",
+                },
+                coverage={
+                    "static_pom": "verified" if modules_to_parse else "not_run",
+                    "maven_resolution": "not_run",
+                    "artifacts": bc_summary.status.value,
+                    "java_source": "verified" if src_analysis.files_scanned > 0 else "not_run",
+                    "weblogic": "verified" if weblogic_res.is_weblogic_project else "not_run",
+                    "runtime_evidence": "not_run",
+                },
+                normalized_results={
+                    "modules": [m.to_dict() for m in modules_to_parse],
+                    "dependencies": [
+                        {
+                            "module": mid,
+                            "ga": dep.ga,
+                            "version": dep.effective_known_version or dep.declared_version or "<unresolved>",
+                            "scope": dep.scope,
+                            "evidence_source": "declared",
+                            "status": dep.version_source,
+                        }
+                        for mid, pom in sorted(parsed.items())
+                        for dep in pom.dependencies
+                    ],
+                    "artifacts": [a.to_dict() for a in inventories],
+                    "findings": [
+                        {
+                            "observation_id": f"dup-{d.fqcn}",
+                            "coverage_area": "artifacts",
+                            "severity": "warning",
+                            "title": f"Duplicate class {d.fqcn}",
+                            "summary": d.note,
+                            "source": "archive_observed",
+                        }
+                        for d in bc_summary.duplicate_classes
+                    ],
+                    "limitations": [
+                        "Static scan only; run authorized Maven resolution or JDK checks on Tab 5 for resolved trees and API checks."
+                    ],
+                },
+            )
+            self.statusBar().showMessage(state_note)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def run_authorized_maven_resolution(self) -> None:
+        if self._last_project_root is None:
+            QMessageBox.information(self, "Select Project", "Run Static Analysis on a project first.")
+            return
+        if self.current_context is None:
+            QMessageBox.warning(
+                self,
+                "Profile Required",
+                "Select a verified Java/Maven profile (e.g. Java 8 or Java 21) in the top bar first.",
+            )
+            return
+        reply = QMessageBox.question(
+            self,
+            "Approve Maven Resolution",
+            f"Run Maven dependency:tree (-Dverbose) and effective-pom offline (-o) using profile '{self.current_context.profile.name}'?\n\n{MAVEN_NON_SANDBOX_WARNING}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        self.statusBar().showMessage(
-            f"Static analysis complete: {len(structure.reactor_modules)} modules, "
-            f"{len(dep_graph.graph.nodes)} graph nodes."
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        live_ctx = self.profile_manager.switch_active_profile(
+            self.current_context.profile.name, run_live_maven_check=True
         )
+        res = run_maven_resolution(
+            self._last_project_root,
+            live_ctx,
+            ConsentGate(tool_name="mvn", approved=True),
+            allow_online=False,
+            use_temp_workspace=True,
+            storage_paths=self.storage_paths,
+        )
+        self.compat_view.show_maven_result(res)
+        self.tabs.setCurrentWidget(self.compat_tab)
+
+    def run_authorized_jdk_compatibility(self) -> None:
+        if self._last_project_root is None:
+            QMessageBox.information(self, "Select Project", "Run Static Analysis on a project first.")
+            return
+        if self.current_context is None:
+            QMessageBox.warning(
+                self,
+                "Profile Required",
+                "Select a verified Java/Maven profile (e.g. Java 8 or Java 21) in the top bar first.",
+            )
+            return
+        reply = QMessageBox.question(
+            self,
+            "Approve JDK Compatibility Analysis",
+            f"Run jdeps / jdeprscan (where supported) on {len(self._last_artifact_paths)} artifact(s) using profile '{self.current_context.profile.name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        report = run_java_version_inspection(
+            context=self.current_context,
+            build_inventories=self._last_build_inv,
+            artifact_paths=self._last_artifact_paths,
+            archive_inventories=self._last_inventories,
+            jdk_consent_gate=ConsentGate(tool_name="jdeps/jdeprscan", approved=True),
+        )
+        self.compat_view.show_jdk_report(report)
+        self.tabs.setCurrentWidget(self.compat_tab)
+
+    def import_runtime_evidence_files(
+        self, server_inventories: list[Path], log_paths: list[Path]
+    ) -> None:
+        report = import_runtime_evidence(
+            run_label="gui-imported-runtime",
+            java_version=self.current_runtime_distinction.maven_jvm_version,
+            application_identity=self._last_project_root.name if self._last_project_root else None,
+            server_inventory_paths=server_inventories,
+            log_paths=log_paths,
+            app_archives=self._last_inventories,
+        )
+        self.compat_view.show_runtime_report(report)
+        self.tabs.setCurrentWidget(self.compat_tab)
 
     def set_project_root(self, project_root: str | Path) -> None:
         """Select a project root path and persist it as last_project_root."""
@@ -412,6 +646,7 @@ class MainWindow(QMainWindow):
         )
         if selected:
             self.set_project_root(selected)
+            self.run_static_analysis_for_project(Path(selected))
 
     def update_runtime_distinction(
         self,

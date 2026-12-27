@@ -89,11 +89,13 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
-    from java_architecture_explorer.ui import MainWindow
+    from java_architecture_explorer.ui import MainWindow, apply_light_theme
 
     before_hashes = compute_directory_sha256_manifest(FIXTURE_ROOT)
     app = QApplication.instance() or QApplication([])
     assert app is not None
+    apply_light_theme(app)
+    assert app.palette().window().color().name().lower() == "#f8fafc"
 
     storage = resolve_app_storage_paths(
         config_dir_override=tmp_path / "cfg",
@@ -104,9 +106,14 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
         win.set_project_root(FIXTURE_ROOT)
         win.run_static_analysis_for_project(FIXTURE_ROOT)
 
+        # Automatically switches to Tab 2 (Project & Dependencies) so results are immediately visible
+        assert win.tabs.currentWidget() is win.explorer_tab
         assert win.explorer_view.module_tree.topLevelItemCount() >= 3
         assert win.explorer_view.dep_table.rowCount() >= 5
         assert "Static declared graph" in win.graph_view.last_rendered_html
+        assert "background: #ffffff" in win.graph_view.last_rendered_html
+        assert "source=1.8" in win.compiler_target_label.text()
+        assert win._last_snapshot is not None
 
         # Filter by scope 'provided' -> shows javax.servlet-api only
         win.explorer_view.scope_combo.setCurrentText("provided")
