@@ -108,9 +108,13 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
 
         # Automatically switches to Tab 2 (Project & Dependencies) so results are immediately visible
         assert win.tabs.currentWidget() is win.explorer_tab
-        assert win.explorer_view.module_tree.topLevelItemCount() >= 3
+        # Hierarchical module tree nests children under root parent module
+        assert win.explorer_view.module_tree.topLevelItemCount() >= 1
+        assert win.explorer_view.dep_tree.topLevelItemCount() >= 3
         assert win.explorer_view.dep_table.rowCount() >= 5
-        assert "Static declared graph" in win.graph_view.last_rendered_html
+        assert "Static declared dependency tree" in win.graph_view.last_rendered_html
+        assert "node.highlighted" in win.graph_view.last_rendered_html
+        assert "edge.highlighted" in win.graph_view.last_rendered_html
         assert "background: #ffffff" in win.graph_view.last_rendered_html
         assert "source=1.8" in win.compiler_target_label.text()
         assert win._last_snapshot is not None

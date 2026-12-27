@@ -8,6 +8,7 @@ from typing import Any
 import networkx as nx
 
 from java_architecture_explorer.analyzers.pom_parser import DeclaredDependency, ParsedPom
+from java_architecture_explorer.analyzers.project_discovery import ProjectStructure
 from java_architecture_explorer.core.evidence import (
     EvidenceRecord,
     EvidenceSource,
@@ -43,14 +44,21 @@ class DeclaredDependencyGraph:
         self.internal_module_ids = frozenset(internal_module_ids)
 
     @classmethod
-    def from_parsed_poms(cls, parsed_poms: dict[str, ParsedPom]) -> DeclaredDependencyGraph:
+    def from_parsed_poms(
+        cls,
+        parsed_poms: dict[str, ParsedPom],
+        project_structure: ProjectStructure | None = None,
+    ) -> DeclaredDependencyGraph:
         g = nx.DiGraph()
         internal_ids = set(parsed_poms.keys())
 
         for mod_id, pom in parsed_poms.items():
+            short_name = pom.artifact_id or mod_id
+            ver_suffix = f" ({pom.version})" if pom.version else ""
             g.add_node(
                 mod_id,
                 node_type="module",
+                short_label=f"{short_name}{ver_suffix}",
                 group_id=pom.group_id,
                 artifact_id=pom.artifact_id,
                 version=pom.version,
@@ -59,17 +67,38 @@ class DeclaredDependencyGraph:
                 evidence_source=EvidenceSource.DECLARED.value,
             )
 
+        # Include parent -> child reactor module hierarchy edges when structure is supplied
+        if project_structure is not None:
+            for edge in project_structure.module_edges:
+                if edge.parent_module_id in g and edge.child_module_id in g:
+                    if not g.has_edge(edge.parent_module_id, edge.child_module_id):
+                        g.add_edge(
+                            edge.parent_module_id,
+                            edge.child_module_id,
+                            edge_type="reactor_child",
+                            declaring_module=edge.parent_module_id,
+                            scope="module",
+                            optional=False,
+                            exclusions=[],
+                            unresolved_expressions=[],
+                            provenance=edge.declared_path,
+                        )
+
         for mod_id, pom in parsed_poms.items():
             for dep in pom.dependencies:
                 target_id = dep.ga
                 is_internal = target_id in internal_ids
                 if target_id not in g:
+                    ver_str = dep.effective_known_version or dep.declared_version or ""
+                    short_lib = f"{dep.artifact_id}:{ver_str}" if ver_str else dep.artifact_id
                     g.add_node(
                         target_id,
                         node_type="module" if is_internal else "library",
+                        short_label=short_lib,
                         group_id=dep.group_id,
                         artifact_id=dep.artifact_id,
                         version=dep.effective_known_version,
+                        scope=dep.scope,
                         evidence_source=EvidenceSource.DECLARED.value,
                     )
                 g.add_edge(

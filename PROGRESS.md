@@ -131,3 +131,16 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 - **Live read-only verification on `C:\workspace\synthetic-java-upgrade`:**
   - Active tab switched to `2. Project & Dependencies`, `Compiler config: source=1.8, target=1.8`, `Observed bytecode: 45, 46, 47, 48, 49, 50, 51, 52, 53`, 6 Maven modules, 65 declared dependencies, 120 inspected archives/nested JARs, 1,706 duplicate classes, 6 integration technologies, and WebLogic descriptors (`web.xml`, `weblogic.xml`, context roots `/compatibility`, `/lab`).
 - **Regression test results:** `.\scripts\test.ps1 tests/integration/test_m1_maven_explorer.py tests/integration/test_m2_architecture_validation.py tests/unit/test_t06_t07_gui_and_safety.py -v` → **`15 passed in 25.62s`** (exit code `0`).
+
+---
+
+### Graph Tree Layout & Hierarchical Dependency Tree View Fix
+
+- **Implemented items:**
+  - Fixed Cytoscape `.highlighted` selector bug in `src/java_architecture_explorer/ui/graph_view.py` by splitting into `node.highlighted` (preserves pill width with orange border/fill) and `edge.highlighted` (`width: 3`).
+  - Replaced overlapping horizontal `breadthfirst` layout with a deterministic **Left → Right Hierarchical Tree layout** (`Tree (Left -> Right)`, `Tree (Top -> Bottom)`, `Concentric`), pill-sized labels, color-coded legend, **Module Focus** dropdown, `+`/`-`/`Fit`/`Reset` buttons, and floating click-to-inspect node card.
+  - Added `reactor_child` parent-to-child module edges in `src/java_architecture_explorer/graph/dependency_graph.py` (`from_parsed_poms(..., project_structure=...)`).
+  - Upgraded `src/java_architecture_explorer/ui/explorer_views.py` to a nested **Module Tree** and expandable **Dependency Tree** (default tab alongside **Flat Dependency Table**) with `Expand All` / `Collapse All` and auto-sized non-truncated columns.
+- **Test results:**
+  - `.\scripts\test.ps1 tests/integration/test_m2_architecture_validation.py tests/integration/test_m1_maven_explorer.py -v`: **`9 passed in 5.41s`** (exit code `0`).
+  - Live read-only check on `C:\workspace\synthetic-java-upgrade`: `java-compat-lab-parent` nested 5 reactor modules (`common`, `persistence`, `messaging`, `lab`, `compatibility`), 6 dependency tree roots, 7 graph module focus items.

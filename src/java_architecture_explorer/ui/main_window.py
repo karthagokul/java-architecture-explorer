@@ -442,7 +442,9 @@ class MainWindow(QMainWindow):
             )
             pom_paths = [Path(m.pom_path) for m in modules_to_parse]
             parsed = parse_pom_files(pom_paths, resolved_root, active_profiles=active_profs)
-            dep_graph = DeclaredDependencyGraph.from_parsed_poms(parsed)
+            dep_graph = DeclaredDependencyGraph.from_parsed_poms(
+                parsed, project_structure=structure
+            )
             build_inv = build_configuration_inventory(parsed, active_profiles=active_profs)
 
             artifact_paths = discover_project_artifacts(resolved_root)
