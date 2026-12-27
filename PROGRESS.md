@@ -144,3 +144,17 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 - **Test results:**
   - `.\scripts\test.ps1 tests/integration/test_m2_architecture_validation.py tests/integration/test_m1_maven_explorer.py -v`: **`9 passed in 5.41s`** (exit code `0`).
   - Live read-only check on `C:\workspace\synthetic-java-upgrade`: `java-compat-lab-parent` nested 5 reactor modules (`common`, `persistence`, `messaging`, `lab`, `compatibility`), 6 dependency tree roots, 7 graph module focus items.
+
+---
+
+### Background QThread Workers, Live Progress Bar & UI Responsiveness Fix
+
+- **Root cause:** Static analysis (`run_static_analysis_for_project`), Maven resolution, and JDK compatibility checks ran synchronously on the Qt UI main thread, and `compute_source_fingerprint` hashed `.git/` and `target/` directories on every scan (~43s freeze on `synthetic-java-upgrade`).
+- **Implemented items:**
+  - Added `src/java_architecture_explorer/ui/workers.py` (`StaticAnalysisWorker`, `BackgroundTaskWorker`, `StaticAnalysisBundle`, `execute_static_analysis_pipeline`) running all analysis stages and authorized Maven/JDK tools off the Qt UI thread with cooperative `CancellationToken` checks between stages/artifacts.
+  - Added a live `QProgressBar` and working **Cancel** button in `MainWindow` (`src/java_architecture_explorer/ui/main_window.py`) that stops background work cleanly while retaining valid partial results (`RunState.CANCELLED`).
+  - Updated `compute_source_fingerprint` in `src/java_architecture_explorer/core/evidence.py` to skip `.git`, `.venv`, `target`, `node_modules`, and `.idea`.
+  - Added automated assertions in `tests/integration/test_m2_architecture_validation.py` proving `worker_thread_id != main_thread_id` and verifying cooperative cancellation retains partial POM results.
+- **Verification:**
+  - `.\scripts\test.ps1 tests/integration/test_m2_architecture_validation.py tests/unit/test_t06_t07_gui_and_safety.py tests/integration/test_m4_e2e_acceptance.py -v`: **`13 passed in 24.88s`** (exit code `0`).
+  - Live read-only benchmark on `C:\workspace\synthetic-java-upgrade`: **`Completed in 4.91s | UI event ticks while running=147 | worker_tid!=main_tid: True | deps=65`** (down from ~43s UI-thread freeze).

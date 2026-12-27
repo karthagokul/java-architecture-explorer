@@ -87,9 +87,16 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import threading
+
     from PySide6.QtWidgets import QApplication
 
-    from java_architecture_explorer.ui import MainWindow, apply_light_theme
+    from java_architecture_explorer.core import CancellationToken, RunState
+    from java_architecture_explorer.ui import (
+        MainWindow,
+        apply_light_theme,
+        execute_static_analysis_pipeline,
+    )
 
     before_hashes = compute_directory_sha256_manifest(FIXTURE_ROOT)
     app = QApplication.instance() or QApplication([])
@@ -101,10 +108,22 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
         config_dir_override=tmp_path / "cfg",
         data_dir_override=tmp_path / "data",
     )
+    main_tid = threading.get_ident()
     win = MainWindow(storage_paths=storage, include_standard_locations=False)
     try:
         win.set_project_root(FIXTURE_ROOT)
         win.run_static_analysis_for_project(FIXTURE_ROOT)
+
+        # Wait via Qt event loop while background QThread runs off the UI thread
+        deadline = time.monotonic() + 15.0
+        while win._active_worker is not None and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
+
+        assert win._active_worker is None
+        assert win._last_worker_thread_id is not None
+        assert win._last_worker_thread_id != main_tid  # Proves work executed OFF the Qt UI thread!
 
         # Automatically switches to Tab 2 (Project & Dependencies) so results are immediately visible
         assert win.tabs.currentWidget() is win.explorer_tab
@@ -118,6 +137,14 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
         assert "background: #ffffff" in win.graph_view.last_rendered_html
         assert "source=1.8" in win.compiler_target_label.text()
         assert win._last_snapshot is not None
+
+        # Verify cooperative cancellation leaves valid partial results
+        tok = CancellationToken()
+        tok.cancel()
+        cancelled_bundle = execute_static_analysis_pipeline(FIXTURE_ROOT, cancel_token=tok)
+        assert cancelled_bundle.cancelled is True
+        assert cancelled_bundle.snapshot.run_state == RunState.CANCELLED
+        assert len(cancelled_bundle.parsed_poms) >= 3
 
         # Filter by scope 'provided' -> shows javax.servlet-api only
         win.explorer_view.scope_combo.setCurrentText("provided")

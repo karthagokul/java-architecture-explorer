@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSplitter,
     QStatusBar,
@@ -63,7 +64,7 @@ from java_architecture_explorer.core.evidence import (
     RunState,
     compute_source_fingerprint,
 )
-from java_architecture_explorer.core.subprocess_runner import ConsentGate
+from java_architecture_explorer.core.subprocess_runner import CancellationToken, ConsentGate
 from java_architecture_explorer.graph.dependency_graph import DeclaredDependencyGraph
 from java_architecture_explorer.setup.catalog import (
     ToolchainArtifact,
@@ -72,7 +73,6 @@ from java_architecture_explorer.setup.catalog import (
 from java_architecture_explorer.storage.snapshot_store import (
     AnalysisSnapshot,
     SnapshotStore,
-    create_snapshot,
 )
 from java_architecture_explorer.ui.analysis_views import (
     ArtifactsAndCodeWidget,
@@ -81,6 +81,12 @@ from java_architecture_explorer.ui.analysis_views import (
 )
 from java_architecture_explorer.ui.explorer_views import ProjectExplorerWidget
 from java_architecture_explorer.ui.graph_view import GraphExplorerWidget
+from java_architecture_explorer.ui.workers import (
+    BackgroundTaskWorker,
+    StaticAnalysisBundle,
+    StaticAnalysisWorker,
+    execute_static_analysis_pipeline,
+)
 from java_architecture_explorer.setup.config_store import ToolchainProfile
 from java_architecture_explorer.setup.environment import evaluate_environment
 from java_architecture_explorer.setup.installer import (
@@ -136,6 +142,9 @@ class MainWindow(QMainWindow):
         self._last_inventories: list[ArchiveInventory] = []
         self._last_bytecode: BytecodeSummary | None = None
         self._last_snapshot: AnalysisSnapshot | None = None
+        self._active_worker: Any = None
+        self._active_cancel_token: CancellationToken | None = None
+        self._last_worker_thread_id: int | None = None
 
         self.setWindowTitle(f"Java Architecture Explorer {__version__}")
         self.resize(1280, 820)
@@ -212,12 +221,17 @@ class MainWindow(QMainWindow):
         self.run_static_btn.setObjectName("primaryButton")
         self.run_static_btn.clicked.connect(self._trigger_static_analysis)
 
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self.cancel_active_task)
+
         proj_row.addWidget(proj_label)
         proj_row.addWidget(self.project_path_edit, stretch=3)
         proj_row.addWidget(self.browse_project_btn)
         proj_row.addWidget(prof_label)
         proj_row.addWidget(self.profile_combo, stretch=1)
         proj_row.addWidget(self.run_static_btn)
+        proj_row.addWidget(self.cancel_btn)
         top_layout.addLayout(proj_row)
 
         # Explicit T05 three-way runtime distinction bar
@@ -392,6 +406,11 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self) -> None:
         status = QStatusBar(self)
         self.setStatusBar(status)
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setMaximumWidth(220)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setVisible(False)
+        status.addPermanentWidget(self.progress_bar)
         status.showMessage("Ready (read-only mode against analyzed projects)")
 
     def register_static_analysis_handler(self, handler: Callable[[], None]) -> None:
@@ -418,144 +437,165 @@ class MainWindow(QMainWindow):
         self.set_project_root(proj_txt)
         self.run_static_analysis_for_project(Path(proj_txt))
 
-    def run_static_analysis_for_project(self, project_root: Path) -> None:
-        """Execute read-only static POM, graph, artifact, source, integration, and WebLogic scan."""
-        from PySide6.QtWidgets import QApplication
+    def _set_busy(self, busy: bool, message: str = "", indeterminate: bool = False) -> None:
+        self.run_static_btn.setEnabled(not busy)
+        self.browse_project_btn.setEnabled(not busy)
+        self.compat_view.run_maven_btn.setEnabled(not busy)
+        self.compat_view.run_jdk_btn.setEnabled(not busy)
+        self.cancel_btn.setEnabled(busy)
+        self.progress_bar.setVisible(busy)
+        if busy:
+            self.progress_bar.setRange(0, 0 if indeterminate else 100)
+            if not indeterminate:
+                self.progress_bar.setValue(0)
+        if message:
+            self.statusBar().showMessage(message)
+
+    def cancel_active_task(self) -> None:
+        """Request cooperative cancellation of the active background analysis or subprocess."""
+        if self._active_cancel_token is not None:
+            self._active_cancel_token.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.statusBar().showMessage("Cancelling active task... partial results will be preserved.")
+
+    def _on_worker_progress(self, message: str, percent: int) -> None:
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(max(0, min(100, percent)))
+        self.explorer_view.set_view_state("loading", f"{message} ({percent}%)")
+        self.statusBar().showMessage(message)
+
+    def _apply_static_analysis_bundle(self, bundle: StaticAnalysisBundle) -> None:
+        self._last_project_root = bundle.project_root
+        self._last_worker_thread_id = bundle.worker_thread_id
+        self._last_structure = bundle.structure
+        self._last_parsed_poms = bundle.parsed_poms
+        self._last_build_inv = bundle.build_inv
+        self._last_artifact_paths = bundle.artifact_paths
+        self._last_inventories = bundle.inventories
+        self._last_bytecode = bundle.bytecode
+        self._last_snapshot = bundle.snapshot
+
+        modules_to_parse = (
+            bundle.structure.reactor_modules
+            if bundle.structure.reactor_modules
+            else bundle.structure.all_modules()
+        )
+        mod_count = len(modules_to_parse)
+        dep_count = sum(len(p.dependencies) for p in bundle.parsed_poms.values())
+
+        if bundle.cancelled:
+            state_label = "cancelled"
+            state_note = (
+                f"Static scan cancelled; partial results retained ({mod_count} modules, "
+                f"{dep_count} dependencies, {len(bundle.inventories)} artifacts inspected)."
+            )
+        elif modules_to_parse:
+            state_label = "complete"
+            state_note = (
+                f"Static scan finished: {mod_count} modules, {dep_count} declared dependencies, "
+                f"{len(bundle.inventories)} artifacts, {bundle.source_analysis.files_scanned} Java files."
+            )
+        else:
+            state_label = "partial"
+            state_note = (
+                f"No Maven pom.xml files found under '{bundle.project_root}' "
+                f"({len(bundle.inventories)} artifacts, {bundle.source_analysis.files_scanned} Java files)."
+            )
+
+        self.explorer_view.load_project_data(
+            bundle.structure, bundle.parsed_poms, state=state_label, state_note=state_note
+        )
+        self.graph_view.set_graph_elements(
+            bundle.dep_graph.to_cytoscape_elements(), is_static_only=True
+        )
+        self.artifacts_view.load_results(
+            bundle.inventories, bundle.bytecode, bundle.source_analysis, bundle.integrations
+        )
+        self.compat_view.load_weblogic(bundle.weblogic)
+
+        chosen_comp = next(
+            (
+                inv.declared_compiler
+                for inv in bundle.build_inv.values()
+                if inv.declared_compiler.source
+                or inv.declared_compiler.target
+                or inv.declared_compiler.release
+            ),
+            None,
+        )
+        self.update_runtime_distinction(
+            maven_jvm_version=self.current_runtime_distinction.maven_jvm_version,
+            maven_jvm_major=self.current_runtime_distinction.maven_jvm_major,
+            maven_jvm_runtime_path=self.current_runtime_distinction.maven_jvm_runtime_path,
+            compiler_source=chosen_comp.source if chosen_comp else None,
+            compiler_target=chosen_comp.target if chosen_comp else None,
+            compiler_release=chosen_comp.release if chosen_comp else None,
+            observed_bytecode_majors=tuple(sorted(bundle.bytecode.major_version_counts.keys())),
+        )
+        self._active_worker = None
+        self._active_cancel_token = None
+        self._set_busy(False, state_note)
+
+    def _on_worker_failed(self, error_text: str) -> None:
+        self._active_worker = None
+        self._active_cancel_token = None
+        self._set_busy(False, f"Analysis failed: {error_text}")
+        self.explorer_view.set_view_state("failed", error_text)
+        QMessageBox.warning(self, "Analysis Error", error_text)
+
+    def run_static_analysis_for_project(
+        self, project_root: Path, *, synchronous: bool = False
+    ) -> None:
+        """Execute read-only static analysis in a background QThread so the UI never freezes."""
+        if self._active_worker is not None and self._active_worker.isRunning():
+            self.statusBar().showMessage("An analysis task is already running. Click Cancel to stop it first.")
+            return
 
         resolved_root = project_root.expanduser().resolve()
         self._last_project_root = resolved_root
         self.tabs.setCurrentWidget(self.explorer_tab)
-        self.explorer_view.set_view_state("loading", f"Scanning '{resolved_root}' read-only...")
-        self.statusBar().showMessage(f"Running static analysis on {resolved_root}...")
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        QApplication.processEvents()
-        try:
-            active_profs = (
-                self.current_context.profile.active_maven_profiles
-                if self.current_context is not None
-                else ()
-            )
-            structure = discover_maven_project(resolved_root, active_profiles=active_profs)
-            # Parse reactor modules when present, or fall back to all discovered POMs so nested projects still work
-            modules_to_parse = (
-                structure.reactor_modules if structure.reactor_modules else structure.all_modules()
-            )
-            pom_paths = [Path(m.pom_path) for m in modules_to_parse]
-            parsed = parse_pom_files(pom_paths, resolved_root, active_profiles=active_profs)
-            dep_graph = DeclaredDependencyGraph.from_parsed_poms(
-                parsed, project_structure=structure
-            )
-            build_inv = build_configuration_inventory(parsed, active_profiles=active_profs)
+        self.explorer_view.set_view_state("loading", f"Starting background scan of '{resolved_root}'...")
 
-            artifact_paths = discover_project_artifacts(resolved_root)
-            inventories = [inspect_archive_file(p) for p in artifact_paths]
-            bc_summary = analyze_bytecode_and_duplicates(inventories)
-            src_analysis = scan_java_sources(resolved_root)
-            integrations = discover_integration_technologies(
-                resolved_root, source_analysis=src_analysis, parsed_poms=parsed
-            )
-            weblogic_res = inspect_weblogic_descriptors(resolved_root, parsed_poms=parsed)
+        active_profs = (
+            self.current_context.profile.active_maven_profiles
+            if self.current_context is not None
+            else ()
+        )
+        prof_name = self.profile_combo.currentText()
+        jvm_ver = self.current_runtime_distinction.maven_jvm_version
 
-            self._last_structure = structure
-            self._last_parsed_poms = parsed
-            self._last_build_inv = build_inv
-            self._last_artifact_paths = artifact_paths
-            self._last_inventories = inventories
-            self._last_bytecode = bc_summary
+        if synchronous:
+            bundle = execute_static_analysis_pipeline(
+                resolved_root,
+                active_profiles=active_profs,
+                profile_name=prof_name,
+                maven_jvm_version=jvm_ver,
+            )
+            self._apply_static_analysis_bundle(bundle)
+            return
 
-            # Populate Tabs 2, 3, 4, and 5
-            mod_count = len(structure.reactor_modules) or len(structure.all_modules())
-            dep_count = sum(len(p.dependencies) for p in parsed.values())
-            state_label = "complete" if modules_to_parse else "partial"
-            state_note = (
-                f"Static scan finished: {mod_count} modules, {dep_count} declared dependencies, "
-                f"{len(inventories)} artifacts, {src_analysis.files_scanned} Java files."
-                if modules_to_parse
-                else f"No Maven pom.xml files found under '{resolved_root}' ({len(inventories)} artifacts, {src_analysis.files_scanned} Java files)."
-            )
-            self.explorer_view.load_project_data(
-                structure, parsed, state=state_label, state_note=state_note
-            )
-            self.graph_view.set_graph_elements(
-                dep_graph.to_cytoscape_elements(), is_static_only=True
-            )
-            self.artifacts_view.load_results(inventories, bc_summary, src_analysis, integrations)
-            self.compat_view.load_weblogic(weblogic_res)
+        cancel_token = CancellationToken()
+        self._active_cancel_token = cancel_token
+        self._set_busy(True, f"Scanning '{resolved_root}' in background...")
 
-            # Pick first module that defines compiler source/target/release (inherited or declared)
-            chosen_comp = next(
-                (
-                    inv.declared_compiler
-                    for inv in build_inv.values()
-                    if inv.declared_compiler.source
-                    or inv.declared_compiler.target
-                    or inv.declared_compiler.release
-                ),
-                None,
-            )
-            self.update_runtime_distinction(
-                maven_jvm_version=self.current_runtime_distinction.maven_jvm_version,
-                maven_jvm_major=self.current_runtime_distinction.maven_jvm_major,
-                maven_jvm_runtime_path=self.current_runtime_distinction.maven_jvm_runtime_path,
-                compiler_source=chosen_comp.source if chosen_comp else None,
-                compiler_target=chosen_comp.target if chosen_comp else None,
-                compiler_release=chosen_comp.release if chosen_comp else None,
-                observed_bytecode_majors=tuple(sorted(bc_summary.major_version_counts.keys())),
-            )
-
-            # Prepare an in-memory snapshot ready for Save Snapshot / Export
-            self._last_snapshot = create_snapshot(
-                project_name=resolved_root.name,
-                source_fingerprint=compute_source_fingerprint(resolved_root),
-                profile_name=self.profile_combo.currentText(),
-                run_state=RunState.COMPLETE if modules_to_parse else RunState.PARTIAL,
-                tool_versions={
-                    "maven_jvm": self.current_runtime_distinction.maven_jvm_version or "static_only",
-                },
-                coverage={
-                    "static_pom": "verified" if modules_to_parse else "not_run",
-                    "maven_resolution": "not_run",
-                    "artifacts": bc_summary.status.value,
-                    "java_source": "verified" if src_analysis.files_scanned > 0 else "not_run",
-                    "weblogic": "verified" if weblogic_res.is_weblogic_project else "not_run",
-                    "runtime_evidence": "not_run",
-                },
-                normalized_results={
-                    "modules": [m.to_dict() for m in modules_to_parse],
-                    "dependencies": [
-                        {
-                            "module": mid,
-                            "ga": dep.ga,
-                            "version": dep.effective_known_version or dep.declared_version or "<unresolved>",
-                            "scope": dep.scope,
-                            "evidence_source": "declared",
-                            "status": dep.version_source,
-                        }
-                        for mid, pom in sorted(parsed.items())
-                        for dep in pom.dependencies
-                    ],
-                    "artifacts": [a.to_dict() for a in inventories],
-                    "findings": [
-                        {
-                            "observation_id": f"dup-{d.fqcn}",
-                            "coverage_area": "artifacts",
-                            "severity": "warning",
-                            "title": f"Duplicate class {d.fqcn}",
-                            "summary": d.note,
-                            "source": "archive_observed",
-                        }
-                        for d in bc_summary.duplicate_classes
-                    ],
-                    "limitations": [
-                        "Static scan only; run authorized Maven resolution or JDK checks on Tab 5 for resolved trees and API checks."
-                    ],
-                },
-            )
-            self.statusBar().showMessage(state_note)
-        finally:
-            QApplication.restoreOverrideCursor()
+        worker = StaticAnalysisWorker(
+            resolved_root,
+            active_profiles=active_profs,
+            profile_name=prof_name,
+            maven_jvm_version=jvm_ver,
+            cancel_token=cancel_token,
+            parent=self,
+        )
+        worker.progress.connect(self._on_worker_progress)
+        worker.finished_result.connect(self._apply_static_analysis_bundle)
+        worker.failed.connect(self._on_worker_failed)
+        self._active_worker = worker
+        worker.start()
 
     def run_authorized_maven_resolution(self) -> None:
+        if self._active_worker is not None and self._active_worker.isRunning():
+            self.statusBar().showMessage("Another background task is already running.")
+            return
         if self._last_project_root is None:
             QMessageBox.information(self, "Select Project", "Run Static Analysis on a project first.")
             return
@@ -575,21 +615,45 @@ class MainWindow(QMainWindow):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        live_ctx = self.profile_manager.switch_active_profile(
-            self.current_context.profile.name, run_live_maven_check=True
-        )
-        res = run_maven_resolution(
-            self._last_project_root,
-            live_ctx,
-            ConsentGate(tool_name="mvn", approved=True),
-            allow_online=False,
-            use_temp_workspace=True,
-            storage_paths=self.storage_paths,
-        )
-        self.compat_view.show_maven_result(res)
-        self.tabs.setCurrentWidget(self.compat_tab)
+
+        profile_name = self.current_context.profile.name
+        project_root = self._last_project_root
+        cancel_token = CancellationToken()
+        self._active_cancel_token = cancel_token
+        self._set_busy(True, f"Running authorized offline Maven resolution ({profile_name})...", indeterminate=True)
+
+        def _work() -> Any:
+            live_ctx = self.profile_manager.switch_active_profile(
+                profile_name, run_live_maven_check=True
+            )
+            return run_maven_resolution(
+                project_root,
+                live_ctx,
+                ConsentGate(tool_name="mvn", approved=True),
+                allow_online=False,
+                use_temp_workspace=True,
+                storage_paths=self.storage_paths,
+                cancel_token=cancel_token,
+            )
+
+        worker = BackgroundTaskWorker(_work, parent=self)
+
+        def _done(res: Any) -> None:
+            self._active_worker = None
+            self._active_cancel_token = None
+            self._set_busy(False, f"Maven resolution finished ({res.status.value}).")
+            self.compat_view.show_maven_result(res)
+            self.tabs.setCurrentWidget(self.compat_tab)
+
+        worker.finished_result.connect(_done)
+        worker.failed.connect(self._on_worker_failed)
+        self._active_worker = worker
+        worker.start()
 
     def run_authorized_jdk_compatibility(self) -> None:
+        if self._active_worker is not None and self._active_worker.isRunning():
+            self.statusBar().showMessage("Another background task is already running.")
+            return
         if self._last_project_root is None:
             QMessageBox.information(self, "Select Project", "Run Static Analysis on a project first.")
             return
@@ -609,15 +673,43 @@ class MainWindow(QMainWindow):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        report = run_java_version_inspection(
-            context=self.current_context,
-            build_inventories=self._last_build_inv,
-            artifact_paths=self._last_artifact_paths,
-            archive_inventories=self._last_inventories,
-            jdk_consent_gate=ConsentGate(tool_name="jdeps/jdeprscan", approved=True),
-        )
-        self.compat_view.show_jdk_report(report)
-        self.tabs.setCurrentWidget(self.compat_tab)
+
+        ctx = self.current_context
+        build_inv = dict(self._last_build_inv)
+        art_paths = self._last_artifact_paths
+        invs = list(self._last_inventories)
+        cancel_token = CancellationToken()
+        self._active_cancel_token = cancel_token
+        self._set_busy(True, f"Running JDK compatibility checks ({ctx.profile.name})...", indeterminate=True)
+
+        def _work() -> Any:
+            return run_java_version_inspection(
+                context=ctx,
+                build_inventories=build_inv,
+                artifact_paths=art_paths,
+                archive_inventories=invs,
+                jdk_consent_gate=ConsentGate(tool_name="jdeps/jdeprscan", approved=True),
+            )
+
+        worker = BackgroundTaskWorker(_work, parent=self)
+
+        def _done(report: Any) -> None:
+            self._active_worker = None
+            self._active_cancel_token = None
+            self._set_busy(False, f"JDK compatibility check complete ({report.profile_name}).")
+            self.compat_view.show_jdk_report(report)
+            self.tabs.setCurrentWidget(self.compat_tab)
+
+        worker.finished_result.connect(_done)
+        worker.failed.connect(self._on_worker_failed)
+        self._active_worker = worker
+        worker.start()
+
+    def closeEvent(self, event: Any) -> None:
+        if self._active_worker is not None and self._active_worker.isRunning():
+            self.cancel_active_task()
+            self._active_worker.wait(3000)
+        super().closeEvent(event)
 
     def import_runtime_evidence_files(
         self, server_inventories: list[Path], log_paths: list[Path]

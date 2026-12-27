@@ -134,13 +134,28 @@ def compute_directory_sha256_manifest(root: Path) -> dict[str, str]:
     return manifest
 
 
-def compute_source_fingerprint(root: Path) -> str:
-    """Compute a single deterministic SHA-256 fingerprint over all files in a project root."""
-    manifest = compute_directory_sha256_manifest(root)
+def compute_source_fingerprint(
+    root: Path,
+    *,
+    ignore_dirs: tuple[str, ...] = (".git", ".venv", "target", "node_modules", ".idea"),
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint over project source files (skipping build/VCS dirs)."""
+    resolved_root = root.resolve()
+    ignored = set(ignore_dirs)
     hasher = hashlib.sha256()
-    for rel_path, file_hash in sorted(manifest.items()):
-        hasher.update(rel_path.encode("utf-8"))
+    for file_path in sorted(resolved_root.rglob("*")):
+        if not file_path.is_file() or file_path.is_symlink():
+            continue
+        rel_parts = file_path.relative_to(resolved_root).parts
+        if any(part in ignored for part in rel_parts):
+            continue
+        rel = file_path.relative_to(resolved_root).as_posix()
+        digest = hashlib.sha256()
+        with file_path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        hasher.update(rel.encode("utf-8"))
         hasher.update(b":")
-        hasher.update(file_hash.encode("ascii"))
+        hasher.update(digest.hexdigest().encode("ascii"))
         hasher.update(b"\n")
     return hasher.hexdigest()
