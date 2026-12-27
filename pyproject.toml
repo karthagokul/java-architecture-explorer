@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "java-architecture-explorer"
-version = "0.1.0-dev"
+version = "1.0.0"
 description = "Read-only desktop application for analyzing Java/Maven architecture, dependencies, artifacts, Java compatibility, and optional WebLogic evidence."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"

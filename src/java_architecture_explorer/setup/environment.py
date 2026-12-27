@@ -214,7 +214,29 @@ def evaluate_environment(
                     diagnostics.append(hint)
 
     all_imports_ok = all(item.ok for item in import_results)
-    if plat_ok and py_ok and in_venv and lock_sha is not None and all_imports_ok:
+
+    # Verify locally bundled offline Cytoscape.js graph assets (T15 / T30)
+    assets_ok = True
+    assets_manifest = resolved_root / "src" / "java_architecture_explorer" / "assets" / "MANIFEST.json"
+    cytoscape_js = resolved_root / "src" / "java_architecture_explorer" / "assets" / "cytoscape.min.js"
+    if assets_manifest.is_file() and cytoscape_js.is_file():
+        try:
+            manifest_data = json.loads(assets_manifest.read_text(encoding="utf-8"))
+            expected_sha = manifest_data["cytoscape.min.js"]["sha256"]
+            actual_sha = compute_file_sha256(cytoscape_js)
+            if actual_sha != expected_sha:
+                assets_ok = False
+                diagnostics.append(
+                    f"Bundled graph asset integrity mismatch for '{cytoscape_js}'."
+                )
+        except Exception as exc:
+            assets_ok = False
+            diagnostics.append(f"Failed to verify bundled graph asset manifest: {exc}")
+    else:
+        assets_ok = False
+        diagnostics.append(f"Missing bundled offline Cytoscape.js asset in '{cytoscape_js.parent}'.")
+
+    if plat_ok and py_ok and in_venv and lock_sha is not None and all_imports_ok and assets_ok:
         # Toolchain discovery & Java/Maven readiness arrive in T03-T05.
         readiness_state = "ready_static_only"
         diagnostics.append(

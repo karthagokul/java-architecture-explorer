@@ -156,8 +156,18 @@ class TestWindowsBootstrapIntegration:
         assert "bootstrap.ps1" in (test_res.stdout + test_res.stderr)
         assert not (isolated / ".venv").exists()
 
-    def test_run_script_launches_app_from_project_venv(self) -> None:
-        result = _run_ps1(REPO_ROOT / "scripts" / "run.ps1")
+    def test_run_script_launches_app_from_project_venv(self, tmp_path: pathlib.Path) -> None:
+        result = _run_ps1(
+            REPO_ROOT / "scripts" / "run.ps1",
+            [
+                "--smoke-test",
+                "--config-dir",
+                str(tmp_path / "cfg"),
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--no-standard-locations",
+            ],
+        )
         assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
         assert "Java Architecture Explorer" in result.stdout
 
@@ -199,7 +209,18 @@ class TestWindowsBootstrapIntegration:
         )
 
         # 3. run.ps1 works inside space+Unicode path
-        run_res = _run_ps1(unicode_repo / "scripts" / "run.ps1", cwd=unicode_repo)
+        run_res = _run_ps1(
+            unicode_repo / "scripts" / "run.ps1",
+            [
+                "--smoke-test",
+                "--config-dir",
+                str(tmp_path / "u_cfg"),
+                "--data-dir",
+                str(tmp_path / "u_data"),
+                "--no-standard-locations",
+            ],
+            cwd=unicode_repo,
+        )
         assert run_res.returncode == 0, f"stdout={run_res.stdout}\nstderr={run_res.stderr}"
         assert "Java Architecture Explorer" in run_res.stdout
 

@@ -91,7 +91,7 @@ class TestT01RepositoryBaseline(unittest.TestCase):
         from java_architecture_explorer import app
 
         self.assertTrue(bool(java_architecture_explorer.__version__))
-        self.assertEqual(app.main([]), 0)
+        self.assertEqual(app.main(["--version"]), 0)
 
     def test_support_matrix_covers_required_platforms_python_and_toolchains(self) -> None:
         text = (REPO_ROOT / "docs" / "SUPPORT_MATRIX.md").read_text(encoding="utf-8")

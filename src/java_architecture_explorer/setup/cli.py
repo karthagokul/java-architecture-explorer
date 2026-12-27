@@ -9,11 +9,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from java_architecture_explorer.setup.catalog import (
+    find_catalog_artifact,
+    manual_installation_instructions,
+)
 from java_architecture_explorer.setup.config_store import ConfigStoreError
 from java_architecture_explorer.setup.environment import (
     EnvironmentReadiness,
     evaluate_environment,
     write_bootstrap_state,
+)
+from java_architecture_explorer.setup.installer import (
+    InstallConsentRequest,
+    InstallResult,
+    ToolchainInstaller,
 )
 from java_architecture_explorer.setup.manager import ToolchainManager
 from java_architecture_explorer.setup.paths import resolve_app_storage_paths
@@ -242,6 +251,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Persist an additional bounded discovery directory into per-user config.",
     )
     parser.add_argument(
+        "--list-catalog",
+        action="store_true",
+        help="List supported portable JDK/Maven catalog entries for this platform.",
+    )
+    parser.add_argument(
+        "--install-artifact",
+        action="append",
+        default=[],
+        help="Install a supported catalog artifact ID into per-user tools dir (requires consent or --yes).",
+    )
+    parser.add_argument(
+        "--local-archive",
+        type=Path,
+        default=None,
+        help="Optional local pre-downloaded archive path for offline --install-artifact.",
+    )
+    parser.add_argument(
+        "--expected-checksum",
+        type=str,
+        default=None,
+        help="Optional expected SHA-256/SHA-512 checksum for offline --install-artifact verification.",
+    )
+    parser.add_argument(
+        "--auto-configure-profiles",
+        action="store_true",
+        help="Automatically create or refresh Java 8 and Java 21 profiles from verified toolchains.",
+    )
+    parser.add_argument(
         "--no-standard-locations",
         action="store_true",
         help="Skip scanning standard OS JDK/Maven installation directories.",
@@ -270,6 +307,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _cli_consent_prompt(assume_yes: bool) -> Any:
+    def _ask(req: InstallConsentRequest) -> bool:
+        if assume_yes:
+            return True
+        print("\n=== Toolchain Installation Approval ===")
+        print(f"  Distribution : {req.artifact.distribution}")
+        print(f"  Version      : {req.artifact.version}")
+        print(f"  License      : {req.artifact.license_name}")
+        print(f"  Source       : {req.source_location}")
+        print(f"  Destination  : {req.destination_dir}")
+        print(f"  Est. size    : ~{req.estimated_size_mb:.1f} MiB")
+        print("  Global PATH  : NOT modified (per-user managed directory only)")
+        if not sys.stdin.isatty():
+            return False
+        reply = input("Approve download/installation? [y/N]: ").strip().lower()
+        return reply in {"y", "yes"}
+
+    return _ask
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the shared setup engine and return 0 when ready or non-zero on failure/blocked."""
     parser = build_parser()
@@ -280,9 +337,47 @@ def main(argv: list[str] | None = None) -> int:
         data_dir_override=args.data_dir,
     )
     manager = ToolchainManager(storage_paths=storage)
+    installer = ToolchainInstaller(manager)
+
+    if args.list_catalog:
+        catalog = installer.available_catalog()
+        if args.as_json:
+            print(json.dumps([dataclasses.asdict(c) for c in catalog], indent=2))
+        else:
+            print("Supported portable toolchain catalog for this platform:")
+            for item in catalog:
+                print(
+                    f"  - {item.artifact_id}: {item.distribution} {item.version} "
+                    f"({item.license_name}, ~{item.estimated_size_mb:.1f} MiB)"
+                )
+            print("")
+            print(manual_installation_instructions(installer.system_name))
+        return 0
 
     registration_errors: list[str] = []
+    install_results: list[InstallResult] = []
     try:
+        for artifact_id in args.install_artifact:
+            artifact = find_catalog_artifact(artifact_id, installer.available_catalog())
+            if artifact is None:
+                registration_errors.append(
+                    f"--install-artifact '{artifact_id}': unknown or unsupported artifact for "
+                    f"{installer.system_name}/{installer.architecture}."
+                )
+                continue
+            res_inst = installer.install_artifact(
+                artifact,
+                consent_callback=_cli_consent_prompt(args.yes),
+                local_archive_path=args.local_archive,
+                expected_checksum_override=args.expected_checksum,
+                offline=args.offline,
+            )
+            install_results.append(res_inst)
+            if res_inst.status == "failed":
+                registration_errors.append(
+                    f"--install-artifact '{artifact_id}': {'; '.join(res_inst.diagnostics)}"
+                )
+
         for raw_java in args.add_java:
             res = manager.select_manual_java(raw_java, persist=True)
             if not res.valid:
@@ -301,6 +396,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 manager.add_discovery_dir(dir_path)
+
+        if args.auto_configure_profiles or any(
+            r.status in {"installed", "already_installed"} for r in install_results
+        ):
+            installer.auto_configure_profiles(
+                include_standard_locations=not args.no_standard_locations
+            )
 
         env_readiness = evaluate_environment(args.repo_root)
         discovery = manager.discover(

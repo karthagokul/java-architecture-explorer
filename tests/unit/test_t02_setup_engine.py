@@ -157,9 +157,19 @@ def test_all_six_platform_scripts_exist_and_follow_contracts() -> None:
     assert pathlib.Path(sys.prefix).resolve() == venv_dir
 
 
-def test_run_app_via_venv_module_succeeds() -> None:
+def test_run_app_via_venv_module_succeeds(tmp_path: pathlib.Path) -> None:
     proc = subprocess.run(
-        [sys.executable, "-m", "java_architecture_explorer.app"],
+        [
+            sys.executable,
+            "-m",
+            "java_architecture_explorer.app",
+            "--smoke-test",
+            "--config-dir",
+            str(tmp_path / "cfg"),
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--no-standard-locations",
+        ],
         capture_output=True,
         text=True,
         check=False,
