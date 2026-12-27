@@ -1,0 +1,48 @@
+# Python virtual environments (project-local only)
+.venv/
+venv/
+ENV/
+env/
+
+# Python caches & build outputs
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+wheels/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local runtime artifacts, evidence, snapshots & logs
+.local_evidence/
+.local/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+tmp/
+
+# IDE & OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Machine-local configuration / secrets
+.env
+.env.*
+local_config.json
+profiles.local.json
