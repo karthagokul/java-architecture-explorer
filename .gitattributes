@@ -1,0 +1,15 @@
+# Enforce consistent line endings across Windows and Linux
+* text=auto
+
+# Bash scripts must always use LF so Linux executes them cleanly
+*.sh text eol=lf
+
+# Python, Markdown, TOML, lockfiles, JSON use LF
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.json text eol=lf
+
+# PowerShell scripts
+*.ps1 text eol=crlf

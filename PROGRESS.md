@@ -7,7 +7,7 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 | Milestone | Task ID | Title | Priority | Status |
 |---|---|---|---|---|
 | M0 | T01 | Define repository, supported platform and baseline requirements | P0 | **DONE** |
-| M0 | T02 | Bootstrap development environment on Windows and Linux | P0 | TODO |
+| M0 | T02 | Bootstrap development environment on Windows and Linux | P0 | **DONE** |
 | M0 | T03 | Define toolchain discovery and configuration manager | P0 | TODO |
 | M0 | T04 | Implement script-driven Java/Maven installation assistant | P0 | TODO |
 | M0 | T05 | Implement switchable Java/Maven analysis profiles | P0 | TODO |
@@ -64,3 +64,33 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 - **Remaining issues:**
   - Local `.venv`, pinned `requirements.lock`, and `scripts/bootstrap|run|test.{ps1,sh}` are intentionally deferred to **T02**.
   - Local machine currently has Python `3.10.11` (within the documented `>=3.10,<3.13` baseline); `java` and `mvn` are not currently on `PATH` (will be handled via T03/T04 discovery and guided setup).
+
+---
+
+### T02 — Bootstrap development environment on Windows and Linux
+
+- **Task ID:** `T02`
+- **Status:** `DONE` (Windows fully verified live; Linux `.sh` scripts verified via `bash -n` and static/contract tests — live Linux OS execution pending a Linux host/VM)
+- **Implemented items:**
+  - Added pinned cross-platform `requirements.lock` (`PySide6==6.8.1.1`, `PySide6-Addons==6.8.1.1`, `PySide6-Essentials==6.8.1.1`, `shiboken6==6.8.1.1`, `networkx==3.4.2`, `defusedxml==0.7.1`, `pytest==8.3.4`, `iniconfig==2.0.0`, `packaging==24.2`, `pluggy==1.5.0`, `colorama==0.4.6` on `win32`, `exceptiongroup==1.2.2` and `tomli==2.2.1` on Python `<3.11`, `setuptools==75.6.0`).
+  - Added `.gitattributes` enforcing LF line endings on `*.sh`, `*.py`, `*.md`, `*.toml`, `*.lock`, `*.json` so Linux bash scripts never get corrupted with CRLF on Windows.
+  - Implemented shared Python setup engine in `src/java_architecture_explorer/setup/environment.py`, `cli.py`, `__main__.py`, and `__init__.py` (validates platform, Python `3.10`–`3.12`, project-local `.venv`, `requirements.lock` SHA-256, required module imports, Linux Qt WebEngine library hints, readiness state, and persists `.venv/.jae_bootstrap_state.json`).
+  - Implemented all six native scripts:
+    - Windows: `scripts/bootstrap.ps1`, `scripts/run.ps1`, `scripts/test.ps1` (direct `.venv\Scripts\python.exe` invocation, WindowsApps Store stub filtering, missing-Python detection with `winget`/official installer guidance, consent gating, offline/wheelhouse support, idempotency, `-CheckOnly`, `-ForceReinstall`, space/Unicode path safety, zero global env mutations).
+    - Linux: `scripts/bootstrap.sh`, `scripts/run.sh`, `scripts/test.sh` (direct `.venv/bin/python` invocation, missing-Python and missing-`python3-venv` distro guidance, consent gating, offline/wheelhouse support, idempotency, `--check-only`, `--force-reinstall`, quoted space/Unicode path safety, zero global env mutations).
+  - Removed `scripts/.gitkeep`.
+  - Updated `README.md` with Windows/Linux bootstrap, offline wheelhouse, launch, and test instructions.
+  - Added T02 unit tests (`tests/unit/test_t02_setup_engine.py`) and integration tests (`tests/integration/test_t02_bootstrap_scripts.py`).
+- **Test commands:**
+  - `bash -n scripts/bootstrap.sh && bash -n scripts/run.sh && bash -n scripts/test.sh` (via Git Bash)
+  - `.\scripts\bootstrap.ps1 -Yes` (clean `.venv` creation & pinned install from PyPI)
+  - `.\scripts\bootstrap.ps1 -Offline` (idempotent offline re-run verification)
+  - `.\scripts\run.ps1` (direct `.venv` launch verification)
+  - `.\scripts\test.ps1 -v` (full pytest suite via project-local `.venv`)
+- **Test results:**
+  - `bash -n` syntax validation: exit code `0` (`All .sh scripts passed bash -n`).
+  - `.\scripts\bootstrap.ps1 -Yes`: exit code `0`, installed all pinned packages into `.venv`, shared setup engine reported `Readiness state : ready_static_only` with all 6 required imports `[OK]`.
+  - `.\scripts\test.ps1 -v`: exit code `0`, `27 passed, 4 skipped in 112.82s` (the 4 skipped tests are `TestLinuxBootstrapIntegration`, skipped on `win32` with reason `Linux Bash integration tests`).
+- **Remaining issues:**
+  - Live execution of `scripts/bootstrap.sh`, `scripts/run.sh`, and `scripts/test.sh` on a real Linux `x86_64` environment (Ubuntu/Debian/RHEL/VM) has not been executed from this Windows workstation yet (syntax and script contracts are verified; full Linux runtime execution is tracked for cross-platform milestone checks / `T31`).
+  - Java/Maven toolchain discovery, guided acquisition, and Java 8/21 profiles are next in `T03`–`T05`.

@@ -6,6 +6,9 @@ A read-only Windows and Linux Python desktop application for analyzing Java/Mave
 
 Currently implementing **M0 — Foundation and self-configuration** strictly in task order (`T01 → T32`) according to [Java_Architecture_Explorer_Project_Plan.md](Java_Architecture_Explorer_Project_Plan.md). See [PROGRESS.md](PROGRESS.md) for current task status and verification records.
 
+- **T01 (DONE):** Repository skeleton, platform support matrix, toolchain acquisition policy, design decisions, and test policy.
+- **T02 (DONE):** Project-local `.venv` bootstrap, pinned `requirements.lock`, shared Python setup engine (`java_architecture_explorer.setup`), and Windows/Linux `bootstrap`/`run`/`test` scripts.
+
 ## Key Principles
 
 - **Read-only by default:** Never modifies the analyzed Java repository, its POM files, Java source files, Git branches, or global OS environment variables (`PATH`, `JAVA_HOME`, `MAVEN_HOME`).
@@ -23,21 +26,40 @@ See [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md) for full details:
 - **Python:** `3.10`–`3.12` (recommended `3.12`) in a project-local `.venv`
 - **Toolchains:** Eclipse Temurin OpenJDK 8 (`8u432-b06`) and OpenJDK 21 (`21.0.5+11`) paired with Apache Maven `3.9.9` (or user-selected compatible local installations)
 
-## Planned Command Interface (Implemented in T02 / Finalized in T30)
+## Getting Started (Local `.venv` Scripts)
+
+All Python dependencies are pinned in [requirements.lock](requirements.lock) and installed strictly into a project-local `.venv` (never into global Python site-packages). The scripts never modify global `PATH`, `JAVA_HOME`, `MAVEN_HOME`, Windows Registry keys, or shell startup files.
 
 ### Windows (PowerShell)
 ```powershell
-.\scripts\bootstrap.ps1
-.\scripts\run.ps1
-.\scripts\test.ps1
+.\scripts\bootstrap.ps1          # Interactive consent-gated .venv setup
+.\scripts\bootstrap.ps1 -Yes     # Non-interactive approved setup
+.\scripts\run.ps1                # Launch application via .venv\Scripts\python.exe
+.\scripts\test.ps1               # Run pytest suite via .venv\Scripts\python.exe
+```
+
+Offline installation with a local wheelhouse:
+```powershell
+.\scripts\bootstrap.ps1 -Offline -Wheelhouse "C:\path\to\wheelhouse"
 ```
 
 ### Linux (Bash)
 ```bash
-bash scripts/bootstrap.sh
-bash scripts/run.sh
-bash scripts/test.sh
+bash scripts/bootstrap.sh        # Interactive consent-gated .venv setup
+bash scripts/bootstrap.sh --yes  # Non-interactive approved setup
+bash scripts/run.sh              # Launch application via .venv/bin/python
+bash scripts/test.sh             # Run pytest suite via .venv/bin/python
 ```
+
+Offline installation with a local wheelhouse:
+```bash
+bash scripts/bootstrap.sh --offline --wheelhouse /path/to/wheelhouse
+```
+
+Both bootstrap scripts are idempotent: re-running them reuses a valid `.venv` and skips reinstalling packages when `requirements.lock` and required imports are already healthy. Useful flags:
+- `-PythonPath <exe>` / `--python <exe>`: specify a supported Python `3.10`–`3.12` interpreter explicitly.
+- `-CheckOnly` / `--check-only`: verify `.venv` and pinned dependencies without modifying anything.
+- `-ForceReinstall` / `--force-reinstall`: reinstall pinned dependencies into `.venv`.
 
 ## Documentation
 
