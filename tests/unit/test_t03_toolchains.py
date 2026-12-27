@@ -628,3 +628,158 @@ def test_setup_cli_missing_java_only_reports_static_only_and_missing_java(
     assert len(payload["toolchains"]["java_candidates"]) == 0
     assert len(payload["toolchains"]["maven_candidates"]) == 1
     assert any("Java/JDK" in note for note in payload["diagnostics"])
+
+
+def test_windows_standard_java_and_maven_roots_include_c_tools() -> None:
+    import java_architecture_explorer.setup.toolchains as tc
+
+    win_java_roots = tc._standard_java_roots(system_name="Windows", env={})
+    win_maven_roots = tc._standard_maven_roots(system_name="Windows", env={})
+    assert pathlib.Path(r"C:\tools") in win_java_roots
+    assert pathlib.Path(r"C:\tools") in win_maven_roots
+
+
+def test_configurable_additional_discovery_dirs_are_bounded_depth(
+    tmp_path: pathlib.Path,
+) -> None:
+    custom_root = tmp_path / "custom_tools_root"
+    jdk21 = _create_fake_java(custom_root / "jdk-21.0.13.1+2", "21.0.13.1", include_jdeprscan=True)
+    mvn36 = _create_fake_maven(custom_root / "apache-maven-3.6.3", "3.6.3")
+    # Depth 3 nested folder must NOT be scanned (bounded depth <= 2, no unrestricted disk scans)
+    _create_fake_java(
+        custom_root / "level1" / "level2" / "too_deep_jdk",
+        "17.0.12",
+    )
+
+    cfg_dir = tmp_path / "cfg"
+    data_dir = tmp_path / "data"
+    mgr = ToolchainManager(
+        storage_paths=resolve_app_storage_paths(
+            config_dir_override=cfg_dir, data_dir_override=data_dir
+        ),
+        env={
+            "PATH": "",
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+            "COMSPEC": os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"),
+        },
+    )
+    mgr.add_discovery_dir(custom_root)
+
+    report = mgr.discover(include_standard_locations=False)
+    assert [(j.major_version, j.source) for j in report.java_candidates] == [
+        (21, "configured_search_dir")
+    ]
+    assert [(m.version, m.source) for m in report.maven_candidates] == [
+        ("3.6.3", "configured_search_dir")
+    ]
+    assert pathlib.Path(report.java_candidates[0].home_dir).resolve() == jdk21.resolve()
+    assert pathlib.Path(report.maven_candidates[0].home_dir or "").resolve() == mvn36.resolve()
+
+    # Also verify JAE_TOOL_SEARCH_DIRS env var discovery
+    env_report = discover_toolchains(
+        env={
+            "PATH": "",
+            "JAE_TOOL_SEARCH_DIRS": str(custom_root),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+            "COMSPEC": os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"),
+        },
+        include_standard_locations=False,
+    )
+    assert [j.major_version for j in env_report.java_candidates] == [21]
+    assert [m.version for m in env_report.maven_candidates] == ["3.6.3"]
+
+
+def test_windows_batch_invocation_blocks_cmd_injection_and_allows_plus_and_unicode(
+    tmp_path: pathlib.Path,
+) -> None:
+    import java_architecture_explorer.setup.toolchains as tc
+
+    assert tc._validate_windows_batch_args(
+        [r"C:\tools\apache-maven-3.6.3\bin\mvn.cmd", "-version"]
+    ) is None
+    assert tc._validate_windows_batch_args(
+        [r"C:\tools\JAE Prüf Space 目录\jdk-21.0.13.1+2\bin\mvn.cmd", "-version"]
+    ) is None
+
+    for malicious in (
+        [r"C:\tools\bad&calc\mvn.cmd", "-version"],
+        [r"C:\tools\mvn.cmd", "-version & echo PWNED"],
+        [r"C:\tools\mvn.cmd", "-version|whoami"],
+        [r"C:\tools\mvn.cmd", "%TEMP%"],
+        [r"C:\tools\mvn.cmd", "-version\ncalc"],
+    ):
+        err = tc._validate_windows_batch_args(malicious)
+        assert err is not None and "unsafe cmd.exe metacharacter" in err
+
+    # Real invocation test for '+' in path (matching C:\tools\jdk-21.0.13.1+2 style)
+    plus_jdk = _create_fake_java(tmp_path / "jdk-21.0.13.1+2", "21.0.13.1", include_jdeprscan=True)
+    res = validate_java_installation(plus_jdk)
+    assert res.valid is True
+    assert res.major_version == 21
+
+
+def test_unverified_maven_wrapper_never_produces_ready_full(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg_dir = tmp_path / "cfg"
+    data_dir = tmp_path / "data"
+    jdk8 = _create_fake_java(tmp_path / "jdk8", "1.8.0_514")
+
+    project_dir = tmp_path / "project_with_wrapper"
+    props_file = project_dir / ".mvn" / "wrapper" / "maven-wrapper.properties"
+    props_file.parent.mkdir(parents=True, exist_ok=True)
+    props_file.write_text(
+        "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n",
+        encoding="utf-8",
+    )
+    sentinel = project_dir / "WRAPPER_RAN.txt"
+    wrapper_exe = _write_exec_script(
+        project_dir / "mvnw",
+        win_body=f'@echo off\r\necho RAN > "{sentinel}"\r\nexit /b 0\r\n',
+        posix_body=f'echo RAN > "{sentinel}"\nexit 0\n',
+    )
+
+    mgr = ToolchainManager(
+        storage_paths=resolve_app_storage_paths(
+            config_dir_override=cfg_dir, data_dir_override=data_dir
+        )
+    )
+    mgr.select_manual_java(jdk8, persist=True)
+    mgr.select_manual_maven(wrapper_exe, persist=True, allow_execute_wrapper=False)
+    mgr.save_profile(
+        ToolchainProfile(
+            name="Java 8 Wrapper",
+            target_java_major=8,
+            java_home=str(jdk8),
+            maven_path=str(wrapper_exe),
+            allow_project_wrapper=False,
+        ),
+        set_active=True,
+    )
+
+    profile_res = mgr.validate_named_profile("Java 8 Wrapper")
+    assert profile_res.compatible is True
+    assert profile_res.verified_for_execution is False
+    assert not sentinel.exists()
+
+    code = setup_cli.main(
+        [
+            "--repo-root",
+            str(REPO_ROOT),
+            "--project-root",
+            str(project_dir),
+            "--config-dir",
+            str(cfg_dir),
+            "--data-dir",
+            str(data_dir),
+            "--no-standard-locations",
+            "--json",
+            "--no-write-state",
+        ]
+    )
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["readiness_state"] == "ready_static_only"
+    assert payload["profiles"]["Java 8 Wrapper"]["verified_for_execution"] is False
+    assert any("Unverified Maven wrappers" in note for note in payload["diagnostics"])
+    assert not sentinel.exists()

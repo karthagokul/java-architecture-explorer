@@ -43,9 +43,10 @@ class ToolchainManager:
     def discover(
         self,
         project_root: Path | None = None,
+        extra_search_dirs: tuple[str | Path, ...] | list[str | Path] = (),
         include_standard_locations: bool = True,
     ) -> DiscoveryReport:
-        """Discover all Java/Maven candidates across explicit settings, env, PATH, OS, and app tools."""
+        """Discover all Java/Maven candidates across explicit settings, env, PATH, configured dirs, OS, and app tools."""
         cfg = self.store.load()
         explicit_java: list[str] = list(cfg.manual_java_paths)
         explicit_maven: list[str] = list(cfg.manual_maven_paths)
@@ -56,15 +57,22 @@ class ToolchainManager:
             if profile.maven_path:
                 explicit_maven.append(profile.maven_path)
 
+        combined_search_dirs: list[str | Path] = [*cfg.extra_discovery_dirs, *extra_search_dirs]
+
         return discover_toolchains(
             explicit_java_paths=explicit_java,
             explicit_maven_paths=explicit_maven,
             app_tools_dir=self.paths.tools_dir,
+            extra_search_dirs=combined_search_dirs,
             project_root=project_root,
             env=self._env,
             include_standard_locations=include_standard_locations,
             system_name=self._system_name,
         )
+
+    def add_discovery_dir(self, directory: str | Path) -> AppConfig:
+        """Persist an additional bounded discovery directory in per-user config."""
+        return self.store.register_discovery_dir(directory)
 
     def select_manual_java(self, path: str | Path, persist: bool = True) -> JavaInstallation:
         """Validate a user-selected Java/JDK folder or executable and optionally persist it."""
@@ -161,14 +169,20 @@ class ToolchainManager:
     def format_effective_executables(
         profile_name: str, result: ToolchainCompatibilityResult
     ) -> str:
-        """Render the effective executable paths and diagnostics before running analysis."""
-        status = "COMPATIBLE" if result.compatible else "INCOMPATIBLE"
+        """Render the effective executable paths, Maven JVM runtime, and diagnostics before analysis."""
+        if result.compatible and result.verified_for_execution:
+            status = "COMPATIBLE (VERIFIED)"
+        elif result.compatible:
+            status = "UNVERIFIED (APPROVAL REQUIRED)"
+        else:
+            status = "INCOMPATIBLE"
         lines = [
             f"Profile '{profile_name}' [{status}]:",
             f"  Effective java  : {result.effective_java_executable or 'UNAVAILABLE'}",
             f"  Effective javac : {result.effective_javac_executable or 'UNAVAILABLE'}",
             f"  Effective mvn   : {result.effective_mvn_executable or 'UNAVAILABLE'}",
             f"  Maven JVM       : {result.effective_maven_java_version or 'UNKNOWN'}",
+            f"  Maven runtime   : {result.effective_maven_java_home or 'UNKNOWN'}",
         ]
         for warning in result.warnings:
             lines.append(f"  [WARN] {warning}")

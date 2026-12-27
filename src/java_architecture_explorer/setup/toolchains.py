@@ -15,6 +15,7 @@ MAX_CAPTURE_BYTES = 65536
 DEFAULT_PROBE_TIMEOUT_SECONDS = 15.0
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+_WIN_BATCH_DANGEROUS_CHARS_RE = re.compile(r"[\r\n\x00&|<>^%!]")
 _JAVA_VERSION_QUOTED_RE = re.compile(
     r'(?:openjdk|java)\s+version\s+"([^"]+)"', re.IGNORECASE
 )
@@ -88,12 +89,15 @@ class ToolchainCompatibilityResult:
     effective_mvn_executable: str | None
     effective_maven_java_version: str | None
     effective_maven_java_major: int | None
+    effective_maven_java_home: str | None = None
+    verified_for_execution: bool = False
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "compatible": self.compatible,
+            "verified_for_execution": self.verified_for_execution,
             "java": self.java.to_dict() if self.java else None,
             "maven": self.maven.to_dict() if self.maven else None,
             "effective_java_executable": self.effective_java_executable,
@@ -101,6 +105,7 @@ class ToolchainCompatibilityResult:
             "effective_mvn_executable": self.effective_mvn_executable,
             "effective_maven_java_version": self.effective_maven_java_version,
             "effective_maven_java_major": self.effective_maven_java_major,
+            "effective_maven_java_home": self.effective_maven_java_home,
             "errors": list(self.errors),
             "warnings": list(self.warnings),
         }
@@ -199,12 +204,34 @@ def parse_maven_version_output(output: str) -> dict[str, Any]:
     }
 
 
+def _validate_windows_batch_args(args: list[str]) -> str | None:
+    """Reject cmd.exe metacharacters when invoking .cmd/.bat files on Windows."""
+    if not args:
+        return "Empty command argument list."
+    exe = args[0]
+    if not exe.lower().endswith((".cmd", ".bat")):
+        return None
+    for index, token in enumerate(args):
+        if _WIN_BATCH_DANGEROUS_CHARS_RE.search(token):
+            label = "batch executable path" if index == 0 else f"argument #{index}"
+            return (
+                f"Refused to invoke Windows batch script: unsafe cmd.exe metacharacter "
+                f"found in {label} ('{token}')."
+            )
+    return None
+
+
 def _run_probe_command(
     args: list[str],
     env: dict[str, str] | None = None,
     timeout: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
 ) -> tuple[int, str, str | None]:
     """Run a bounded, non-shell probe command returning (returncode, combined_output, error)."""
+    if _is_windows():
+        batch_error = _validate_windows_batch_args(args)
+        if batch_error is not None:
+            return -1, "", batch_error
+
     try:
         completed = subprocess.run(
             args,
@@ -649,7 +676,12 @@ def validate_maven_installation(
             raw_output=out,
         )
 
-    resolved_home = parsed["maven_home"] or (str(home_dir) if home_dir else None)
+    raw_home = parsed["maven_home"]
+    if raw_home:
+        candidate_home = Path(raw_home)
+        resolved_home = str(candidate_home.resolve()) if candidate_home.exists() else raw_home
+    else:
+        resolved_home = str(home_dir) if home_dir else None
     return MavenInstallation(
         home_dir=resolved_home,
         mvn_executable=str(mvn_exe),
@@ -778,8 +810,24 @@ def validate_toolchain_combination(
                         f"'{live.effective_java_home}')."
                     )
 
+    is_compatible = len(errors) == 0
+    is_unverified_wrapper = (
+        effective_mvn is not None
+        and effective_mvn.is_wrapper
+        and not effective_mvn.trusted_for_execution
+    )
+    verified_for_execution = (
+        is_compatible
+        and java is not None
+        and java.valid
+        and effective_mvn is not None
+        and effective_mvn.valid
+        and not is_unverified_wrapper
+        and effective_mvn.version is not None
+    )
+
     return ToolchainCompatibilityResult(
-        compatible=(len(errors) == 0),
+        compatible=is_compatible,
         java=java,
         maven=effective_mvn,
         effective_java_executable=(java.java_executable if (java and java.valid) else None),
@@ -793,6 +841,10 @@ def validate_toolchain_combination(
         effective_maven_java_major=(
             effective_mvn.effective_java_major if effective_mvn else None
         ),
+        effective_maven_java_home=(
+            effective_mvn.effective_java_home if effective_mvn else None
+        ),
+        verified_for_execution=verified_for_execution,
         errors=tuple(errors),
         warnings=tuple(warnings),
     )
@@ -838,6 +890,7 @@ def _standard_java_roots(system_name: str | None = None, env: dict[str, str] | N
             Path(r"C:\Program Files\Amazon Corretto"),
             Path(r"C:\Program Files\BellSoft"),
             Path(r"C:\Program Files\Semeru"),
+            Path(r"C:\tools"),
         ]
         local_app_data = effective_env.get("LOCALAPPDATA")
         if local_app_data:
@@ -871,10 +924,36 @@ def _standard_maven_roots(system_name: str | None = None, env: dict[str, str] | 
     ]
 
 
+def _parse_extra_search_dirs(
+    extra_search_dirs: Iterable[str | Path],
+    env: dict[str, str],
+    system_name: str | None = None,
+) -> list[Path]:
+    """Collect configured and env-provided bounded discovery directories (never unrestricted scans)."""
+    roots: list[Path] = []
+    seen: set[str] = set()
+    sep = ";" if _is_windows(system_name) else ":"
+
+    env_dirs_raw = env.get("JAE_TOOL_SEARCH_DIRS", "")
+    env_dirs = [part.strip() for part in env_dirs_raw.split(sep) if part.strip()]
+
+    for raw in [*extra_search_dirs, *env_dirs]:
+        text = str(raw).strip()
+        if not text:
+            continue
+        candidate = Path(text).expanduser()
+        key = str(candidate).lower() if _is_windows(system_name) else str(candidate)
+        if key not in seen:
+            seen.add(key)
+            roots.append(candidate)
+    return roots
+
+
 def discover_toolchains(
     explicit_java_paths: Iterable[str | Path] = (),
     explicit_maven_paths: Iterable[str | Path] = (),
     app_tools_dir: Path | None = None,
+    extra_search_dirs: Iterable[str | Path] = (),
     project_root: Path | None = None,
     env: dict[str, str] | None = None,
     include_standard_locations: bool = True,
@@ -887,7 +966,8 @@ def discover_toolchains(
       2. environment variables (JAVA_HOME / MAVEN_HOME / M2_HOME)
       3. PATH
       4. app-managed per-user tools directory
-      5. standard OS installation directories
+      5. configured additional discovery directories (bounded depth <= 2)
+      6. standard OS installation directories
     Project Maven wrappers are detected safely without executing them.
     """
     effective_env = env if env is not None else os.environ
@@ -930,7 +1010,15 @@ def discover_toolchains(
         for m_dir in _iter_subdirs_containing_bin([app_tools_dir], "mvn", system_name):
             maven_raw_candidates.append((m_dir, "app_managed"))
 
-    # 5. Standard OS locations
+    # 5. Configurable additional discovery directories (bounded depth <= 2)
+    configured_dirs = _parse_extra_search_dirs(extra_search_dirs, effective_env, system_name)
+    if configured_dirs:
+        for j_dir in _iter_subdirs_containing_bin(configured_dirs, "java", system_name):
+            java_raw_candidates.append((j_dir, "configured_search_dir"))
+        for m_dir in _iter_subdirs_containing_bin(configured_dirs, "mvn", system_name):
+            maven_raw_candidates.append((m_dir, "configured_search_dir"))
+
+    # 6. Standard OS locations
     if include_standard_locations:
         for j_dir in _iter_subdirs_containing_bin(
             _standard_java_roots(system_name, effective_env), "java", system_name

@@ -61,14 +61,21 @@ def _create_isolated_repo_copy(dest_root: pathlib.Path) -> pathlib.Path:
 class TestWindowsBootstrapIntegration:
     """Verify T02 acceptance criteria on Windows PowerShell scripts."""
 
-    def test_bootstrap_idempotent_rerun_offline_without_prompt(self) -> None:
+    def test_bootstrap_idempotent_rerun_offline_without_prompt(
+        self, tmp_path: pathlib.Path
+    ) -> None:
         env_before = {
             "PATH": os.environ.get("PATH", ""),
             "JAVA_HOME": os.environ.get("JAVA_HOME", ""),
             "MAVEN_HOME": os.environ.get("MAVEN_HOME", ""),
         }
+        # Isolate per-user config/data dirs to tmp_path so tests never touch real user config
+        env = os.environ.copy()
+        env["JAE_CONFIG_DIR"] = str(tmp_path / "jae_cfg")
+        env["JAE_DATA_DIR"] = str(tmp_path / "jae_data")
+
         # Already bootstrapped .venv must pass offline and without -Yes (no install prompt needed)
-        result = _run_ps1(REPO_ROOT / "scripts" / "bootstrap.ps1", ["-Offline"])
+        result = _run_ps1(REPO_ROOT / "scripts" / "bootstrap.ps1", ["-Offline"], env=env)
         assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
         assert "already valid and up-to-date" in result.stdout
         assert (
@@ -218,9 +225,15 @@ class TestWindowsBootstrapIntegration:
 class TestLinuxBootstrapIntegration:
     """Verify T02 acceptance criteria on Linux Bash scripts."""
 
-    def test_bootstrap_idempotent_rerun_offline_without_prompt(self) -> None:
+    def test_bootstrap_idempotent_rerun_offline_without_prompt(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        env = os.environ.copy()
+        env["JAE_CONFIG_DIR"] = str(tmp_path / "jae_cfg")
+        env["JAE_DATA_DIR"] = str(tmp_path / "jae_data")
         proc = subprocess.run(
             ["bash", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--offline"],
+            env=env,
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,

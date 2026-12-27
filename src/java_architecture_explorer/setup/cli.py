@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from java_architecture_explorer.setup.config_store import ConfigStoreError
 from java_architecture_explorer.setup.environment import (
     EnvironmentReadiness,
     evaluate_environment,
@@ -28,31 +29,39 @@ def _compute_overall_readiness(
     discovery: DiscoveryReport,
     profile_validations: dict[str, ToolchainCompatibilityResult],
 ) -> tuple[EnvironmentReadiness, list[str]]:
-    """Combine Python .venv readiness with Java/Maven discovery results."""
+    """Combine Python .venv readiness with Java/Maven discovery results.
+
+    Unverified Maven wrappers never qualify for `ready_full` status.
+    """
     if env_readiness.readiness_state == "blocked":
         return env_readiness, []
 
     extra_notes: list[str] = []
-    has_compatible_profile = any(res.compatible for res in profile_validations.values())
-    has_compatible_discovered = False
+    has_verified_profile = any(
+        res.compatible and res.verified_for_execution for res in profile_validations.values()
+    )
+    has_verified_discovered = False
+    verified_mavens = [
+        m
+        for m in discovery.maven_candidates
+        if not (m.is_wrapper and not m.trusted_for_execution) and m.version is not None
+    ]
 
-    if not has_compatible_profile and discovery.java_candidates and discovery.maven_candidates:
+    if not has_verified_profile and discovery.java_candidates and verified_mavens:
         for java_cand in discovery.java_candidates:
-            for maven_cand in discovery.maven_candidates:
-                if maven_cand.is_wrapper:
-                    continue
+            for maven_cand in verified_mavens:
                 combo = validate_toolchain_combination(
                     java=java_cand,
                     maven=maven_cand,
                     run_live_maven_check=False,
                 )
-                if combo.compatible:
-                    has_compatible_discovered = True
+                if combo.compatible and combo.verified_for_execution:
+                    has_verified_discovered = True
                     break
-            if has_compatible_discovered:
+            if has_verified_discovered:
                 break
 
-    if has_compatible_profile or has_compatible_discovered:
+    if has_verified_profile or has_verified_discovered:
         new_state = "ready_full"
         extra_notes.append(
             "Valid Java and Maven toolchains detected. Full static and consent-gated Maven/JDK analysis supported."
@@ -62,7 +71,7 @@ def _compute_overall_readiness(
         missing_parts: list[str] = []
         if not discovery.java_candidates:
             missing_parts.append("Java/JDK")
-        if not discovery.maven_candidates:
+        if not verified_mavens:
             missing_parts.append("Apache Maven")
         if missing_parts:
             extra_notes.append(
@@ -70,6 +79,11 @@ def _compute_overall_readiness(
                 "Static-only analysis is ready; register local installations via --add-java / --add-maven "
                 "or install them via guided setup (T04)."
             )
+            if any(m.is_wrapper and not m.trusted_for_execution for m in discovery.maven_candidates) or discovery.project_wrappers:
+                extra_notes.append(
+                    "Unverified Maven wrappers were detected but are never executed automatically "
+                    "and do not grant ready_full status."
+                )
         else:
             extra_notes.append(
                 "Discovered Java and Maven installations are not mutually compatible. "
@@ -216,6 +230,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Validate and register a manual Maven folder, executable, or wrapper (without executing wrappers).",
     )
     parser.add_argument(
+        "--search-dir",
+        action="append",
+        default=[],
+        help="Additional bounded directory to scan for JDK/Maven installations (depth <= 2).",
+    )
+    parser.add_argument(
+        "--add-search-dir",
+        action="append",
+        default=[],
+        help="Persist an additional bounded discovery directory into per-user config.",
+    )
+    parser.add_argument(
         "--no-standard-locations",
         action="store_true",
         help="Skip scanning standard OS JDK/Maven installation directories.",
@@ -256,23 +282,40 @@ def main(argv: list[str] | None = None) -> int:
     manager = ToolchainManager(storage_paths=storage)
 
     registration_errors: list[str] = []
-    for raw_java in args.add_java:
-        res = manager.select_manual_java(raw_java, persist=True)
-        if not res.valid:
-            registration_errors.append(f"--add-java '{raw_java}': {'; '.join(res.diagnostics)}")
+    try:
+        for raw_java in args.add_java:
+            res = manager.select_manual_java(raw_java, persist=True)
+            if not res.valid:
+                registration_errors.append(f"--add-java '{raw_java}': {'; '.join(res.diagnostics)}")
 
-    for raw_maven in args.add_maven:
-        res = manager.select_manual_maven(raw_maven, persist=True, allow_execute_wrapper=False)
-        if not res.valid:
-            registration_errors.append(f"--add-maven '{raw_maven}': {'; '.join(res.diagnostics)}")
+        for raw_maven in args.add_maven:
+            res = manager.select_manual_maven(raw_maven, persist=True, allow_execute_wrapper=False)
+            if not res.valid:
+                registration_errors.append(f"--add-maven '{raw_maven}': {'; '.join(res.diagnostics)}")
 
-    env_readiness = evaluate_environment(args.repo_root)
-    discovery = manager.discover(
-        project_root=args.project_root,
-        include_standard_locations=not args.no_standard_locations,
-    )
+        for raw_dir in args.add_search_dir:
+            dir_path = Path(raw_dir).expanduser()
+            if not dir_path.is_dir():
+                registration_errors.append(
+                    f"--add-search-dir '{raw_dir}': directory does not exist."
+                )
+            else:
+                manager.add_discovery_dir(dir_path)
 
-    cfg = manager.load_config()
+        env_readiness = evaluate_environment(args.repo_root)
+        discovery = manager.discover(
+            project_root=args.project_root,
+            extra_search_dirs=args.search_dir,
+            include_standard_locations=not args.no_standard_locations,
+        )
+
+        cfg = manager.load_config()
+    except ConfigStoreError as exc:
+        if args.as_json:
+            print(json.dumps({"error": str(exc), "config_file": str(storage.config_file)}, indent=2))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
     profile_validations: dict[str, ToolchainCompatibilityResult] = {
         name: manager.validate_profile(profile, run_live_maven_check=True)
         for name, profile in cfg.profiles.items()

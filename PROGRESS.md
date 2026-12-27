@@ -121,3 +121,29 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 - **Remaining issues:**
   - Guided consent-based JDK/Maven download and verified installation assistant is next in `T04`.
   - Dedicated Java 8 / Java 21 switchable profile runner workflow is next in `T05`.
+
+#### T03 Corrective Patch (Workstation Discovery, Batch Safety, and Wrapper Readiness)
+
+- **Root cause established for `[WinError 5] Access is denied`:**
+  - Confirmed empirically: inside the Antigravity terminal sandbox, `C:\tools\` is outside the sandbox read/execute allowlist (`PermissionError` / `[Errno 13]` on `C:\tools\jdk-21.0.13.1+2\bin\java.exe`, `C:\tools\apache-maven-3.6.3\bin\mvn.cmd`, and even `icacls`/file read). Outside the sandbox, both `C:\tools\jdk-21.0.13.1+2` (`openjdk version "21.0.13.1"`) and `C:\tools\apache-maven-3.6.3\bin\mvn.cmd` (`Apache Maven 3.6.3`) execute cleanly with exit code `0`.
+- **Implemented items:**
+  - Added `C:\tools` to Windows standard Java discovery roots (`_standard_java_roots` in `src/java_architecture_explorer/setup/toolchains.py`).
+  - Added configurable bounded additional discovery directories (depth `<= 2`, never unrestricted disk scans) via `AppConfig.extra_discovery_dirs`, `ToolchainManager.add_discovery_dir()`, `JAE_TOOL_SEARCH_DIRS`, and CLI flags `--search-dir` / `--add-search-dir`.
+  - Hardened Windows `.cmd`/`.bat` probe invocation (`_validate_windows_batch_args`) to reject `cmd.exe` metacharacters (`&`, `|`, `<`, `>`, `^`, `%`, `!`, `\r`, `\n`, `\x00`) while supporting spaces, `+` (e.g., `jdk-21.0.13.1+2`), and Unicode paths, and normalized `Maven home` (`...\bin\..` → resolved path).
+  - Enforced `verified_for_execution` on `ToolchainCompatibilityResult` so unverified Maven wrappers (`is_wrapper=True`, `trusted_for_execution=False`) can NEVER produce `ready_full` readiness status.
+  - Added clean `ConfigStoreError` handling in `src/java_architecture_explorer/setup/cli.py` and isolated `JAE_CONFIG_DIR`/`JAE_DATA_DIR` in `tests/integration/test_t02_bootstrap_scripts.py`.
+  - Validated against existing workstation installations without downloading/reinstalling or modifying global env vars (`JAVA_HOME=[]`, `MAVEN_HOME=[]`), and persisted machine-local `Java 8` and `Java 21` profiles in `%LOCALAPPDATA%\JavaArchitectureExplorer\config\config.json`:
+    - `Java 8`: `C:\Program Files\Eclipse Adoptium\jdk-8.0.514.1-hotspot\bin\java.exe` + `C:\tools\apache-maven-3.6.3\bin\mvn.cmd` → Maven JVM `1.8.0_514`, runtime `C:\Program Files\Eclipse Adoptium\jdk-8.0.514.1-hotspot\jre` (`COMPATIBLE (VERIFIED)`).
+    - `Java 21`: `C:\tools\jdk-21.0.13.1+2\bin\java.exe` + `C:\tools\apache-maven-3.6.3\bin\mvn.cmd` → Maven JVM `21.0.13.1`, runtime `C:\tools\jdk-21.0.13.1+2` (`COMPATIBLE (VERIFIED)`).
+  - Added 4 targeted regression tests in `tests/unit/test_t03_toolchains.py`.
+- **Test commands:**
+  - `.\.venv\Scripts\python.exe -m java_architecture_explorer.setup --repo-root . --config-dir .local_evidence/empty_cfg_probe --data-dir .local_evidence/empty_data_probe --no-write-state` (verified automatic `standard_location` discovery of JDK 8, JDK 21, and Maven 3.6.3)
+  - `.\scripts\bootstrap.ps1 -Offline` (verified both persisted profiles and `Readiness state : ready_full`)
+  - `.\scripts\test.ps1 -v`
+- **Test results:**
+  - Empty-config automatic discovery: exit code `0`, discovered `JDK 1.8.0_514`, `JDK 21.0.13.1`, and `Maven 3.6.3` under `standard_location` → `Readiness state : ready_full`.
+  - `.\scripts\bootstrap.ps1 -Offline` (with persisted profiles): exit code `0`, both `Java 8` and `Java 21` reported `[COMPATIBLE (VERIFIED)]`, `Readiness state : ready_full`, global `JAVA_HOME=[]`, `MAVEN_HOME=[]`.
+  - `.\scripts\test.ps1 -v`: exit code `0`, `45 passed, 4 skipped in 126.89s` (18/18 T03 tests passed; 4 skipped are `TestLinuxBootstrapIntegration` on `win32`). Evidence saved to `.local_evidence/t03_patch_test_results.txt` and `.local_evidence/t03_patch_bootstrap.txt`.
+- **Remaining issues:**
+  - Linux script execution still awaits a Linux `x86_64` host/VM.
+  - Note: when running inside an agent sandbox that blocks reads outside the workspace (such as `C:\tools`), live host toolchain validation outside `C:\Program Files` requires normal unsandboxed user execution.

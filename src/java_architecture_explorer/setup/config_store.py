@@ -74,6 +74,7 @@ class AppConfig:
     active_profile: str | None = None
     manual_java_paths: tuple[str, ...] = ()
     manual_maven_paths: tuple[str, ...] = ()
+    extra_discovery_dirs: tuple[str, ...] = ()
     profiles: dict[str, ToolchainProfile] = dataclasses.field(default_factory=dict)
     last_project_root: str | None = None
 
@@ -83,6 +84,7 @@ class AppConfig:
             "active_profile": self.active_profile,
             "manual_java_paths": list(self.manual_java_paths),
             "manual_maven_paths": list(self.manual_maven_paths),
+            "extra_discovery_dirs": list(self.extra_discovery_dirs),
             "profiles": {
                 name: profile.to_dict() for name, profile in sorted(self.profiles.items())
             },
@@ -120,6 +122,11 @@ class AppConfig:
         manual_maven = tuple(
             dict.fromkeys(str(p) for p in (data.get("manual_maven_paths") or []) if str(p).strip())
         )
+        extra_dirs = tuple(
+            dict.fromkeys(
+                str(p) for p in (data.get("extra_discovery_dirs") or []) if str(p).strip()
+            )
+        )
         last_root = data.get("last_project_root")
 
         return cls(
@@ -127,6 +134,7 @@ class AppConfig:
             active_profile=active_profile,
             manual_java_paths=manual_java,
             manual_maven_paths=manual_maven,
+            extra_discovery_dirs=extra_dirs,
             profiles=profiles,
             last_project_root=str(last_root) if last_root else None,
         )
@@ -186,6 +194,15 @@ class ProfileConfigStore:
         normalized = str(Path(path).expanduser().resolve())
         updated_paths = tuple(dict.fromkeys([*cfg.manual_maven_paths, normalized]))
         updated = dataclasses.replace(cfg, manual_maven_paths=updated_paths)
+        self.save(updated)
+        return updated
+
+    def register_discovery_dir(self, directory: str | Path) -> AppConfig:
+        """Add a bounded additional discovery directory to machine-local config."""
+        cfg = self.load()
+        normalized = str(Path(directory).expanduser().resolve())
+        updated_dirs = tuple(dict.fromkeys([*cfg.extra_discovery_dirs, normalized]))
+        updated = dataclasses.replace(cfg, extra_discovery_dirs=updated_dirs)
         self.save(updated)
         return updated
 
