@@ -2,6 +2,17 @@
 
 A read-only Windows and Linux Python desktop application for analyzing Java/Maven projects and visualizing their modules, dependencies, packaged artifacts, Java 8/21 compatibility, and optional WebLogic / runtime evidence.
 
+## Simplified 4-Section Desktop UX (Progressive Disclosure)
+
+The desktop interface is designed so a user can understand project status within 30 seconds while experts can still inspect all detailed evidence on demand:
+
+1. **Overview:** Simple first screen (project folder selector, Java 8 / Java 21 profile selector, one primary **Analyze Project** button, and an optional **Advanced Settings** link). After analysis, displays an executive summary card (modules, dependencies, artifacts, Java files, duplicate classes, Java profile, compiler source/target, and overall status: `Ready`, `Attention Required`, or `Incomplete`) plus a grouped duplicate-classes summary (**Critical**, **Important**, **Informational** by library) with a **Details...** button for the full class-level list.
+2. **Dependencies:** Defaults to a clean **Maven module-only** architecture graph (auto-fitted with readable labels), an **Expand dependencies** action per selected module, a synchronized Dependency Tree & Table with readable detail cards (no raw JSON by default), and an advanced **Show all libraries** view.
+3. **Java/WebLogic Migration:** Displays a clear 5-row readiness status table (`Java 8 profile`, `Java 21 profile`, `Compiler target`, `WebLogic descriptors`, `Runtime evidence`) with readable finding cards and consent-gated verification actions.
+4. **Reports:** Save snapshots, compare Java 8 vs Java 21 runs using readable summary diffs, and export offline HTML, JSON, or CSV reports.
+
+Toggle **Advanced Details** (top-right or `View → Advanced Details`) or click **View Evidence JSON** on any detail card to inspect full library graphs, raw JSON evidence, Maven provenance, class-level duplicates, bytecode versions, WebLogic classloader rules, and full command output.
+
 ## Implemented Capabilities (`T01 → T32`)
 
 - **M0 — Foundation & Self-Configuration (`T01–T07`):** Native Windows (`*.ps1`) and Linux (`*.sh`) bootstrap/run/test scripts, pinned `requirements.lock` inside project-local `.venv`, cross-platform JDK/Maven discovery (including `C:\tools` and bounded configurable search dirs), safe non-executing Maven wrapper detection, checksum-verified portable JDK/Maven installation assistant, switchable isolated `Java 8` / `Java 21` profiles, PySide6 desktop shell + first-run wizard, and core execution safety / evidence / redaction / XXE-safe XML contract.

@@ -125,13 +125,13 @@ def test_t16_and_t21_ui_explorer_and_graph_sync_offscreen(
         assert win._last_worker_thread_id is not None
         assert win._last_worker_thread_id != main_tid  # Proves work executed OFF the Qt UI thread!
 
-        # Automatically switches to Tab 2 (Project & Dependencies) so results are immediately visible
-        assert win.tabs.currentWidget() is win.explorer_tab
+        # Automatically shows Overview summary card first so user understands status in 30s
+        assert win.tabs.currentWidget() is win.overview_view
         # Hierarchical module tree nests children under root parent module
         assert win.explorer_view.module_tree.topLevelItemCount() >= 1
         assert win.explorer_view.dep_tree.topLevelItemCount() >= 3
         assert win.explorer_view.dep_table.rowCount() >= 5
-        assert "Static declared dependency tree" in win.graph_view.last_rendered_html
+        assert "Maven module(s)" in win.graph_view.last_rendered_html
         assert "node.highlighted" in win.graph_view.last_rendered_html
         assert "edge.highlighted" in win.graph_view.last_rendered_html
         assert "background: #ffffff" in win.graph_view.last_rendered_html

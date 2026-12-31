@@ -458,9 +458,25 @@ def test_profile_config_store_roundtrip_and_corrupt_json_error(tmp_path: pathlib
         store.load()
 
 
+def _isolate_toolchain_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent host JAVA_HOME/MAVEN_HOME/PATH toolchains from leaking into isolated CLI tests."""
+    for var in ("JAVA_HOME", "JDK_HOME", "MAVEN_HOME", "M2_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    # Keep system32/cmd available for .cmd test stubs while excluding JDK/Maven folders
+    sys_dirs = [
+        p
+        for p in os.environ.get("PATH", "").split(os.pathsep)
+        if p and not any(tok in p.lower() for tok in ("java", "jdk", "jre", "adoptium", "maven", "mvn"))
+    ]
+    monkeypatch.setenv("PATH", os.pathsep.join(sys_dirs))
+
+
 def test_toolchain_manager_and_setup_cli_full_and_partial_readiness(
-    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _isolate_toolchain_env(monkeypatch)
     cfg_dir = tmp_path / "cfg"
     data_dir = tmp_path / "data"
     jdk8 = _create_fake_java(tmp_path / "jdk8", "1.8.0_432")
@@ -601,8 +617,11 @@ def test_discover_toolchains_includes_standard_locations_and_m2_home(
 
 
 def test_setup_cli_missing_java_only_reports_static_only_and_missing_java(
-    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _isolate_toolchain_env(monkeypatch)
     cfg_dir = tmp_path / "cfg"
     data_dir = tmp_path / "data"
     mvn39 = _create_fake_maven(tmp_path / "mvn39", "3.9.9", forced_java_version="21.0.5")

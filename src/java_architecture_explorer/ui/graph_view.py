@@ -1,4 +1,4 @@
-"""Locally bundled offline Cytoscape.js hierarchical tree graph view via Qt WebEngine (T15)."""
+"""Locally bundled offline Cytoscape.js graph view with module-only default & progressive disclosure (T15)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -17,6 +17,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+)
+
+from java_architecture_explorer.ui.dialogs import EvidenceJsonDialog
+from java_architecture_explorer.ui.view_models import (
+    GraphViewModel,
+    TECHNICAL_TOOLTIPS,
+    build_simplified_graph_view,
+    readable_node_label,
 )
 
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
@@ -62,8 +70,10 @@ def build_offline_cytoscape_html(
     *,
     is_static_only: bool = True,
     cytoscape_js_source: str | None = None,
+    graph_mode: str = "modules_only",
+    banner_caption: str | None = None,
 ) -> str:
-    """Generate a 100% offline, Light-Theme, CSP-locked HTML document with hierarchical Tree layout."""
+    """Generate a 100% offline, Light-Theme, CSP-locked HTML document with readable cards and auto-fit."""
     js_bundle = (
         cytoscape_js_source
         if cytoscape_js_source is not None
@@ -77,37 +87,40 @@ def build_offline_cytoscape_html(
         node_count >= LARGE_GRAPH_NODE_THRESHOLD or edge_count >= LARGE_GRAPH_EDGE_THRESHOLD
     )
 
-    # Ensure every node has a concise pill label for clean non-overlapping tree rendering
     normalized_nodes: list[dict[str, Any]] = []
     for n in nodes_list:
         data = dict(n.get("data", {}))
-        if not data.get("short_label"):
-            art = data.get("artifact_id")
-            ver = data.get("version")
-            raw_lbl = str(data.get("label") or data.get("id") or "")
-            if art:
-                data["short_label"] = f"{art}:{ver}" if ver else str(art)
-            else:
-                data["short_label"] = raw_lbl
+        data["short_label"] = readable_node_label(data)
         normalized_nodes.append({"data": data})
+
+    technical_note = (
+        TECHNICAL_TOOLTIPS["graph_static"]
+        if is_static_only
+        else TECHNICAL_TOOLTIPS["graph_resolved"]
+    )
+
+    if banner_caption:
+        visible_banner = banner_caption
+    elif graph_mode == "modules_only":
+        visible_banner = "Showing Maven modules and module relationships. Click a module to inspect details."
+    elif graph_mode == "module_expanded":
+        visible_banner = "Showing project modules with expanded direct dependencies. Click any item to inspect."
+    else:
+        visible_banner = "Showing all modules and declared libraries. Click any item to trace relationships."
+    if large_graph:
+        visible_banner += f" Large view ({node_count} items): use search or focus on one module."
 
     payload_json = safe_json_for_script(
         {
             "elements": {"nodes": normalized_nodes, "edges": edges_list},
             "isStaticOnly": is_static_only,
+            "graphMode": graph_mode,
             "largeGraph": large_graph,
             "nodeCount": node_count,
             "edgeCount": edge_count,
+            "technicalNote": technical_note,
         }
     )
-
-    banner_text = (
-        "Static declared dependency tree: click any node to inspect details & trace paths (not exhaustive transitive closure)."
-        if is_static_only
-        else "Maven-resolved dependency tree: showing resolved edges and recorded conflict evidence."
-    )
-    if large_graph:
-        banner_text += f" Large graph ({node_count} nodes, {edge_count} edges): use Module Focus or Search."
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -117,32 +130,49 @@ def build_offline_cytoscape_html(
 <title>Java Architecture Explorer Graph</title>
 <style>
   html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; font-family: "Segoe UI", system-ui, sans-serif; background: #ffffff; color: #0f172a; overflow: hidden; }}
-  #banner {{ padding: 6px 12px; font-size: 12px; background: #f1f5f9; color: #1e293b; border-bottom: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; }}
-  #legend {{ display: flex; gap: 12px; font-size: 11px; color: #475569; }}
+  #banner {{ padding: 7px 12px; font-size: 12px; background: #f8fafc; color: #334155; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }}
+  #banner-left {{ display: flex; align-items: center; gap: 6px; }}
+  #info-badge {{ display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #e2e8f0; color: #475569; font-size: 11px; font-weight: 700; cursor: help; }}
+  #legend {{ display: flex; gap: 12px; font-size: 11px; color: #475569; white-space: nowrap; }}
   .dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }}
-  #cy {{ width: 100%; height: calc(100% - 31px); background: #ffffff; }}
-  #inspector {{ position: fixed; right: 14px; bottom: 14px; max-width: 380px; background: rgba(255,255,255,0.97); border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; box-shadow: 0 4px 14px rgba(15,23,42,0.12); font-size: 12px; display: none; }}
-  #inspector h4 {{ margin: 0 0 6px 0; font-size: 13px; color: #0f172a; word-break: break-all; }}
-  #inspector pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace; font-size: 11px; color: #334155; max-height: 180px; overflow-y: auto; }}
+  #cy {{ width: 100%; height: calc(100% - 33px); background: #ffffff; }}
+  #inspector {{ position: fixed; right: 14px; bottom: 14px; width: 320px; max-width: calc(100% - 28px); background: rgba(255,255,255,0.98); border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; box-shadow: 0 6px 18px rgba(15,23,42,0.12); font-size: 12px; display: none; }}
+  #inspector h4 {{ margin: 0 0 2px 0; font-size: 14px; color: #0f172a; word-break: break-word; }}
+  #insp-subtitle {{ font-size: 11px; color: #64748b; margin-bottom: 8px; word-break: break-all; }}
+  #insp-rows {{ width: 100%; border-collapse: collapse; margin-bottom: 8px; }}
+  #insp-rows td {{ padding: 3px 0; vertical-align: top; }}
+  #insp-rows td.k {{ color: #64748b; font-weight: 600; width: 92px; padding-right: 8px; }}
+  #insp-rows td.v {{ color: #0f172a; word-break: break-word; }}
+  #insp-json-toggle {{ background: none; border: none; color: #2563eb; cursor: pointer; font-size: 11px; padding: 0; text-decoration: underline; }}
+  #insp-json {{ display: none; margin-top: 8px; padding: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace; font-size: 11px; color: #334155; max-height: 150px; overflow-y: auto; }}
 </style>
 <script>{js_bundle}</script>
 </head>
 <body>
 <div id="banner">
-  <span id="banner-text"></span>
+  <span id="banner-left">
+    <span id="banner-text"></span>
+    <span id="info-badge" title={safe_json_for_script(technical_note)}>?</span>
+  </span>
   <span id="legend">
-    <span><span class="dot" style="background:#dcfce7;border:1px solid #059669;"></span>Module</span>
-    <span><span class="dot" style="background:#eef2ff;border:1px solid #4f46e5;"></span>Compile/Runtime Lib</span>
-    <span><span class="dot" style="background:#fef3c7;border:1px solid #d97706;"></span>Provided Lib</span>
-    <span><span class="dot" style="background:#f1f5f9;border:1px solid #64748b;"></span>Test Lib</span>
+    <span><span class="dot" style="background:#dcfce7;border:1px solid #059669;"></span>Maven Module</span>
+    <span><span class="dot" style="background:#eef2ff;border:1px solid #4f46e5;"></span>Library</span>
+    <span><span class="dot" style="background:#fef3c7;border:1px solid #d97706;"></span>Provided</span>
+    <span><span class="dot" style="background:#f1f5f9;border:1px solid #64748b;"></span>Test</span>
   </span>
 </div>
 <div id="cy"></div>
-<div id="inspector"><h4 id="insp-title"></h4><pre id="insp-body"></pre></div>
+<div id="inspector">
+  <h4 id="insp-title"></h4>
+  <div id="insp-subtitle"></div>
+  <table id="insp-rows"></table>
+  <button id="insp-json-toggle" type="button">View Evidence JSON</button>
+  <pre id="insp-json"></pre>
+</div>
 <script>
 (function() {{
   const payload = {payload_json};
-  document.getElementById('banner-text').textContent = {safe_json_for_script(banner_text)};
+  document.getElementById('banner-text').textContent = {safe_json_for_script(visible_banner)};
 
   const cy = cytoscape({{
     container: document.getElementById('cy'),
@@ -156,9 +186,9 @@ def build_offline_cytoscape_html(
           'label': 'data(short_label)',
           'shape': 'round-rectangle',
           'width': 'label',
-          'height': 26,
-          'padding': '8px',
-          'font-size': 11,
+          'height': 28,
+          'padding': '10px',
+          'font-size': 12,
           'color': '#0f172a',
           'text-valign': 'center',
           'text-halign': 'center',
@@ -175,8 +205,8 @@ def build_offline_cytoscape_html(
           'border-width': 2,
           'color': '#064e3b',
           'font-weight': 'bold',
-          'height': 30,
-          'padding': '10px'
+          'height': 34,
+          'padding': '12px'
         }}
       }},
       {{
@@ -199,7 +229,7 @@ def build_offline_cytoscape_html(
       {{
         selector: 'edge',
         style: {{
-          'width': 1.4,
+          'width': 1.5,
           'line-color': '#94a3b8',
           'target-arrow-color': '#64748b',
           'target-arrow-shape': 'triangle',
@@ -278,19 +308,14 @@ def build_offline_cytoscape_html(
         concentric: function(n) {{ return n.data('node_type') === 'module' ? 10 : 1; }},
         levelWidth: function() {{ return 2; }}
       }}).run();
-      cy.fit(visibleNodes, 36);
+      cy.fit(visibleNodes, 40);
       return;
     }}
 
-    // Compute clean hierarchical depth levels:
-    // Depth 0: root reactor/parent modules (in-degree 0 among modules)
-    // Depth 1..k: child & internal modules ordered by dependency depth
-    // Last column(s): external libraries grouped by their primary requesting module!
     const depthMap = new Map();
     const modules = visibleNodes.filter(n => n.data('node_type') === 'module');
     const libs = visibleNodes.filter(n => n.data('node_type') !== 'module');
 
-    // BFS over module edges first
     const queue = [];
     modules.forEach(m => {{
       const modParents = m.incomers('node:visible[node_type="module"]');
@@ -322,8 +347,6 @@ def build_offline_cytoscape_html(
     let maxModDepth = 0;
     depthMap.forEach(v => {{ if (v > maxModDepth) maxModDepth = v; }});
     const libDepth = maxModDepth + 1;
-
-    // Sort libraries by primary parent module then scope then name so branches don't tangle
     libs.forEach(lib => {{ depthMap.set(lib.id(), libDepth); }});
 
     const columns = new Map();
@@ -343,10 +366,9 @@ def build_offline_cytoscape_html(
     }});
 
     const isLR = (orientation !== 'TB');
-    const colGap = isLR ? 330 : 210;
-    const rowGap = isLR ? 48 : 90;
+    const colGap = isLR ? 310 : 210;
+    const rowGap = isLR ? 56 : 92;
 
-    // Find tallest column to vertically center shorter columns
     let maxRows = 1;
     columns.forEach(arr => {{ if (arr.length > maxRows) maxRows = arr.length; }});
     const totalSpan = (maxRows - 1) * rowGap;
@@ -369,32 +391,67 @@ def build_offline_cytoscape_html(
       name: 'preset',
       positions: function(n) {{ return positions[n.id()] || {{ x: 0, y: 0 }}; }},
       fit: true,
-      padding: 40
+      padding: 44
     }}).run();
+    cy.fit(visibleNodes, 44);
   }}
+
+  function addRow(tbl, key, value) {{
+    const tr = document.createElement('tr');
+    const tdK = document.createElement('td');
+    tdK.className = 'k';
+    tdK.textContent = key;
+    const tdV = document.createElement('td');
+    tdV.className = 'v';
+    tdV.textContent = value;
+    tr.appendChild(tdK);
+    tr.appendChild(tdV);
+    tbl.appendChild(tr);
+  }}
+
+  const jsonToggle = document.getElementById('insp-json-toggle');
+  const jsonPre = document.getElementById('insp-json');
+  jsonToggle.addEventListener('click', function() {{
+    const visible = jsonPre.style.display === 'block';
+    jsonPre.style.display = visible ? 'none' : 'block';
+    jsonToggle.textContent = visible ? 'View Evidence JSON' : 'Hide Evidence JSON';
+  }});
 
   function showInspector(node) {{
     const box = document.getElementById('inspector');
     const title = document.getElementById('insp-title');
-    const body = document.getElementById('insp-body');
+    const sub = document.getElementById('insp-subtitle');
+    const rows = document.getElementById('insp-rows');
     if (!node) {{
       box.style.display = 'none';
       return;
     }}
     const d = node.data();
-    title.textContent = d.id || d.short_label || '';
-    const incoming = node.incomers('node').map(n => n.id());
-    const outgoing = node.outgoers('node').map(n => n.id());
-    const info = {{
-      type: d.node_type,
-      version: d.version || 'n/a',
-      scope: d.scope || 'n/a',
-      packaging: d.packaging || 'n/a',
-      source: d.evidence_source || 'declared',
-      used_by: incoming,
-      depends_on: outgoing
-    }};
-    body.textContent = JSON.stringify(info, null, 2);
+    title.textContent = d.short_label || d.id || '';
+    sub.textContent = d.id || '';
+    rows.innerHTML = '';
+    const incoming = node.incomers('node').map(n => n.data('short_label') || n.id());
+    const outgoing = node.outgoers('node').map(n => n.data('short_label') || n.id());
+
+    addRow(rows, 'Type', d.node_type === 'module' ? 'Maven Module' : 'Library');
+    if (d.packaging) addRow(rows, 'Packaging', d.packaging);
+    if (d.version) addRow(rows, 'Version', d.version);
+    if (d.scope && d.node_type !== 'module') addRow(rows, 'Scope', d.scope);
+    addRow(rows, 'Used by', incoming.length ? incoming.slice(0, 4).join(', ') + (incoming.length > 4 ? ' +' + (incoming.length - 4) + ' more' : '') : 'None');
+    addRow(rows, 'Depends on', outgoing.length ? outgoing.slice(0, 4).join(', ') + (outgoing.length > 4 ? ' +' + (outgoing.length - 4) + ' more' : '') : 'None shown');
+
+    jsonPre.style.display = 'none';
+    jsonToggle.textContent = 'View Evidence JSON';
+    jsonPre.textContent = JSON.stringify({{
+      id: d.id,
+      node_type: d.node_type,
+      version: d.version || null,
+      scope: d.scope || null,
+      packaging: d.packaging || null,
+      evidence_source: d.evidence_source || 'declared',
+      used_by: node.incomers('node').map(n => n.id()),
+      depends_on: node.outgoers('node').map(n => n.id())
+    }}, null, 2);
     box.style.display = 'block';
   }}
 
@@ -415,10 +472,14 @@ def build_offline_cytoscape_html(
   }});
 
   applyTreeLayout('LR');
+  window.addEventListener('resize', function() {{
+    cy.resize();
+    cy.fit(cy.elements(':visible'), 44);
+  }});
 
   window.__jaeCy = cy;
   window.jaeSetLayout = function(mode) {{ applyTreeLayout(mode || 'LR'); }};
-  window.jaeFit = function() {{ cy.fit(cy.elements(':visible'), 40); }};
+  window.jaeFit = function() {{ cy.fit(cy.elements(':visible'), 44); }};
   window.jaeZoomIn = function() {{ cy.zoom({{ level: cy.zoom() * 1.25, renderedPosition: {{ x: cy.width()/2, y: cy.height()/2 }} }}); }};
   window.jaeZoomOut = function() {{ cy.zoom({{ level: cy.zoom() * 0.8, renderedPosition: {{ x: cy.width()/2, y: cy.height()/2 }} }}); }};
   window.jaeReset = function() {{
@@ -445,7 +506,10 @@ def build_offline_cytoscape_html(
     const q = (query || '').toLowerCase();
     cy.elements().removeClass('highlighted dimmed');
     if (!q) {{ showInspector(null); return; }}
-    const matches = cy.nodes(':visible').filter(n => (n.data('id') || '').toLowerCase().includes(q));
+    const matches = cy.nodes(':visible').filter(n =>
+      (n.data('id') || '').toLowerCase().includes(q) ||
+      (n.data('short_label') || '').toLowerCase().includes(q)
+    );
     cy.elements().addClass('dimmed');
     matches.removeClass('dimmed').addClass('highlighted');
     matches.connectedEdges().removeClass('dimmed').addClass('highlighted');
@@ -491,68 +555,116 @@ def build_offline_cytoscape_html(
 
 
 class GraphExplorerWidget(QWidget):
-    """Interactive offline Cytoscape.js hierarchical tree graph widget embedded via Qt WebEngine."""
+    """Simplified offline Cytoscape.js graph widget: module-only default with progressive expansion."""
 
     nodeSelected = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._elements: dict[str, list[dict[str, Any]]] = {"nodes": [], "edges": []}
+        self._full_elements: dict[str, list[dict[str, Any]]] = {"nodes": [], "edges": []}
+        self._is_static_only: bool = True
+        self._graph_mode: str = "modules_only"
+        self._expanded_modules: set[str] = set()
+        self._current_vm: GraphViewModel = build_simplified_graph_view(
+            self._full_elements, mode="modules_only"
+        )
         self._last_html: str = ""
         self._web_view: Any = None
+        self._advanced_mode: bool = False
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
 
-        controls = QHBoxLayout()
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search node coordinate / module...")
-        self.search_input.returnPressed.connect(self._on_search)
-
+        # Primary clean toolbar: Module selector, Expand dependencies, Modules only, Fit
+        primary_bar = QHBoxLayout()
+        primary_bar.addWidget(QLabel("Module:"))
         self.module_focus = QComboBox()
-        self.module_focus.addItem("ALL MODULES")
-        self.module_focus.currentTextChanged.connect(self._on_module_focus)
+        self.module_focus.addItem("All modules", "")
+        self.module_focus.setMinimumWidth(200)
+        self.module_focus.currentIndexChanged.connect(self._on_module_combo_changed)
+        primary_bar.addWidget(self.module_focus)
+
+        self.expand_deps_btn = QPushButton("Expand dependencies")
+        self.expand_deps_btn.setToolTip("Show direct libraries used by the selected module.")
+        self.expand_deps_btn.clicked.connect(self.expand_selected_module)
+        primary_bar.addWidget(self.expand_deps_btn)
+
+        self.modules_only_btn = QPushButton("Modules only")
+        self.modules_only_btn.setToolTip("Return to the simplified Maven modules view.")
+        self.modules_only_btn.clicked.connect(self.show_modules_only)
+        primary_bar.addWidget(self.modules_only_btn)
+
+        self.fit_btn = QPushButton("Fit to Window")
+        self.fit_btn.clicked.connect(self._on_fit)
+        primary_bar.addWidget(self.fit_btn)
+
+        primary_bar.addStretch(1)
+
+        self.toggle_advanced_btn = QPushButton("Advanced graph options")
+        self.toggle_advanced_btn.setCheckable(True)
+        self.toggle_advanced_btn.toggled.connect(self.set_advanced_mode)
+        primary_bar.addWidget(self.toggle_advanced_btn)
+        layout.addLayout(primary_bar)
+
+        # Advanced toolbar (hidden by default — only for advanced users!)
+        self.advanced_controls_widget = QWidget()
+        adv_bar = QHBoxLayout(self.advanced_controls_widget)
+        adv_bar.setContentsMargins(0, 2, 0, 2)
+
+        self.show_all_libs_btn = QPushButton("Show all libraries")
+        self.show_all_libs_btn.setToolTip("Advanced: display every declared library in the graph.")
+        self.show_all_libs_btn.clicked.connect(self.show_all_libraries)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Find module or library...")
+        self.search_input.returnPressed.connect(self._on_search)
+        self.search_btn = QPushButton("Find")
+        self.search_btn.clicked.connect(self._on_search)
 
         self.scope_filter = QComboBox()
         self.scope_filter.addItems(["ALL", "compile", "runtime", "provided", "test"])
         self.scope_filter.currentTextChanged.connect(self._on_scope_filter)
 
         self.layout_combo = QComboBox()
-        self.layout_combo.addItems(["Tree (Left -> Right)", "Tree (Top -> Bottom)", "Concentric"])
+        self.layout_combo.addItems(["Left to Right", "Top to Bottom", "Concentric"])
         self.layout_combo.currentIndexChanged.connect(self._on_layout_changed)
 
-        self.search_btn = QPushButton("Search")
-        self.search_btn.clicked.connect(self._on_search)
         self.zoom_in_btn = QPushButton("+")
         self.zoom_in_btn.setFixedWidth(30)
         self.zoom_in_btn.clicked.connect(self._on_zoom_in)
         self.zoom_out_btn = QPushButton("-")
         self.zoom_out_btn.setFixedWidth(30)
         self.zoom_out_btn.clicked.connect(self._on_zoom_out)
-        self.fit_btn = QPushButton("Fit")
-        self.fit_btn.clicked.connect(self._on_fit)
         self.reset_btn = QPushButton("Reset")
         self.reset_btn.clicked.connect(self._on_reset)
 
-        controls.addWidget(QLabel("Search:"))
-        controls.addWidget(self.search_input, stretch=2)
-        controls.addWidget(QLabel("Focus:"))
-        controls.addWidget(self.module_focus, stretch=1)
-        controls.addWidget(QLabel("Scope:"))
-        controls.addWidget(self.scope_filter)
-        controls.addWidget(QLabel("Layout:"))
-        controls.addWidget(self.layout_combo)
-        controls.addWidget(self.search_btn)
-        controls.addWidget(self.zoom_in_btn)
-        controls.addWidget(self.zoom_out_btn)
-        controls.addWidget(self.fit_btn)
-        controls.addWidget(self.reset_btn)
-        layout.addLayout(controls)
+        self.view_json_btn = QPushButton("View Evidence JSON")
+        self.view_json_btn.clicked.connect(self._open_graph_json)
 
-        self.status_label = QLabel("No graph loaded yet. Run analysis to render modules and dependencies.")
+        adv_bar.addWidget(self.show_all_libs_btn)
+        adv_bar.addWidget(QLabel("Find:"))
+        adv_bar.addWidget(self.search_input, stretch=2)
+        adv_bar.addWidget(self.search_btn)
+        adv_bar.addWidget(QLabel("Scope:"))
+        adv_bar.addWidget(self.scope_filter)
+        adv_bar.addWidget(QLabel("Layout:"))
+        adv_bar.addWidget(self.layout_combo)
+        adv_bar.addWidget(self.zoom_in_btn)
+        adv_bar.addWidget(self.zoom_out_btn)
+        adv_bar.addWidget(self.reset_btn)
+        adv_bar.addWidget(self.view_json_btn)
+
+        self.advanced_controls_widget.setVisible(False)
+        layout.addWidget(self.advanced_controls_widget)
+
+        # Readable status caption (technical provenance kept in tooltip only)
+        self.status_label = QLabel("Analyze a project to view Maven modules and their relationships.")
+        self.status_label.setStyleSheet("color: #475569; font-size: 12px;")
         layout.addWidget(self.status_label)
 
         if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
-            fallback = QLabel("Graph WebEngine rendering deferred in offscreen test mode (HTML generated).")
+            fallback = QLabel("Interactive graph ready (offscreen rendering mode).")
+            fallback.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(fallback, stretch=1)
         else:
             try:
@@ -560,7 +672,7 @@ class GraphExplorerWidget(QWidget):
 
                 self._web_view = QWebEngineView(self)
                 layout.addWidget(self._web_view, stretch=1)
-            except Exception as exc:  # pragma: no cover - fallback only if WebEngine libs missing
+            except Exception as exc:  # pragma: no cover
                 fallback = QLabel(f"Qt WebEngine unavailable: {exc}")
                 layout.addWidget(fallback, stretch=1)
 
@@ -568,50 +680,127 @@ class GraphExplorerWidget(QWidget):
     def last_rendered_html(self) -> str:
         return self._last_html
 
+    @property
+    def current_view_model(self) -> GraphViewModel:
+        return self._current_vm
+
+    @property
+    def graph_mode(self) -> str:
+        return self._graph_mode
+
+    def set_advanced_mode(self, enabled: bool) -> None:
+        """Show or hide advanced graph controls (Show all libraries, scope filter, layout, raw JSON)."""
+        self._advanced_mode = bool(enabled)
+        self.advanced_controls_widget.setVisible(self._advanced_mode)
+        if self.toggle_advanced_btn.isChecked() != self._advanced_mode:
+            self.toggle_advanced_btn.blockSignals(True)
+            self.toggle_advanced_btn.setChecked(self._advanced_mode)
+            self.toggle_advanced_btn.blockSignals(False)
+
     def set_graph_elements(
         self,
         elements: dict[str, list[dict[str, Any]]],
         *,
         is_static_only: bool = True,
     ) -> None:
-        self._elements = elements
-        html = build_offline_cytoscape_html(elements, is_static_only=is_static_only)
-        self._last_html = html
+        """Load full dependency elements and render the simplified module-only view by default."""
+        self._full_elements = elements
+        self._is_static_only = is_static_only
+        self._graph_mode = "modules_only"
+        self._expanded_modules.clear()
 
-        # Refresh Module Focus dropdown from module nodes
         self.module_focus.blockSignals(True)
         self.module_focus.clear()
-        self.module_focus.addItem("ALL MODULES")
-        mod_ids = sorted(
-            n["data"]["id"]
+        self.module_focus.addItem("Select a module...", "")
+        mod_nodes = [
+            n["data"]
             for n in elements.get("nodes", [])
             if n.get("data", {}).get("node_type") == "module"
-        )
-        for mid in mod_ids:
-            self.module_focus.addItem(mid)
+        ]
+        for mod_data in sorted(mod_nodes, key=lambda d: readable_node_label(d).lower()):
+            mid = str(mod_data.get("id", ""))
+            self.module_focus.addItem(readable_node_label(mod_data), mid)
         self.module_focus.blockSignals(False)
 
-        nodes_n = len(elements.get("nodes", []))
-        edges_n = len(elements.get("edges", []))
-        mode = "Static declared" if is_static_only else "Maven-resolved"
-        self.status_label.setText(
-            f"{mode} dependency tree rendered offline: {nodes_n} nodes, {edges_n} edges."
+        self._render_current_mode()
+
+    def _render_current_mode(self) -> None:
+        vm = build_simplified_graph_view(
+            self._full_elements,
+            mode=self._graph_mode,
+            expanded_modules=self._expanded_modules,
+            is_static_only=self._is_static_only,
         )
+        self._current_vm = vm
+        html = build_offline_cytoscape_html(
+            vm.elements,
+            is_static_only=self._is_static_only,
+            graph_mode=vm.mode,
+            banner_caption=vm.caption,
+        )
+        self._last_html = html
+        self.status_label.setText(vm.caption)
+        self.status_label.setToolTip(vm.technical_note)
         if self._web_view is not None:
             self._web_view.setHtml(html, QUrl.fromLocalFile(str(ASSETS_DIR) + "/"))
 
+    def select_module(self, module_id: str) -> None:
+        """Select a module in the graph combo without forcing library expansion."""
+        idx = self.module_focus.findData(module_id)
+        if idx >= 0:
+            self.module_focus.setCurrentIndex(idx)
+
+    def expand_selected_module(self, module_id: str | None = None) -> None:
+        """Expand direct library dependencies for the chosen module (or first module if none chosen)."""
+        target_id = module_id if isinstance(module_id, str) and module_id else str(self.module_focus.currentData() or "")
+        if not target_id:
+            # If user didn't pick one yet, pick the first available module cleanly
+            if self.module_focus.count() > 1:
+                self.module_focus.setCurrentIndex(1)
+                target_id = str(self.module_focus.currentData() or "")
+        if not target_id:
+            return
+        self._expanded_modules.add(target_id)
+        self._graph_mode = "module_expanded"
+        self._render_current_mode()
+
+    def show_modules_only(self) -> None:
+        """Return to the default clean Maven module-only view."""
+        self._expanded_modules.clear()
+        self._graph_mode = "modules_only"
+        self._render_current_mode()
+
+    def show_all_libraries(self) -> None:
+        """Advanced action: display all declared libraries in the graph."""
+        self._graph_mode = "all_libraries"
+        self._render_current_mode()
+
     def highlight_library_paths(self, node_id: str) -> None:
+        """Highlight a selected module or library; expand if needed so the target is visible."""
+        visible_ids = {n["data"]["id"] for n in self._current_vm.elements.get("nodes", [])}
+        if node_id and node_id not in visible_ids:
+            # Find modules that connect to this library and expand them cleanly
+            parent_mods = {
+                str(e["data"]["source"])
+                for e in self._full_elements.get("edges", [])
+                if e.get("data", {}).get("target") == node_id
+            }
+            if parent_mods:
+                self._expanded_modules.update(parent_mods)
+                self._graph_mode = "module_expanded"
+                self._render_current_mode()
         if self._web_view is not None:
             self._web_view.page().runJavaScript(f"window.jaeHighlightPaths({json.dumps(node_id)});")
+
+    def _on_module_combo_changed(self, _index: int) -> None:
+        mod_id = str(self.module_focus.currentData() or "")
+        if mod_id and self._web_view is not None:
+            self._web_view.page().runJavaScript(f"window.jaeHighlightPaths({json.dumps(mod_id)});")
 
     def _on_search(self) -> None:
         q = self.search_input.text().strip()
         if self._web_view is not None:
             self._web_view.page().runJavaScript(f"window.jaeSearch({json.dumps(q)});")
-
-    def _on_module_focus(self, module_id: str) -> None:
-        if self._web_view is not None:
-            self._web_view.page().runJavaScript(f"window.jaeFocusModule({json.dumps(module_id)});")
 
     def _on_scope_filter(self, scope: str) -> None:
         if self._web_view is not None:
@@ -637,7 +826,17 @@ class GraphExplorerWidget(QWidget):
     def _on_reset(self) -> None:
         self.search_input.clear()
         self.scope_filter.setCurrentText("ALL")
-        self.module_focus.setCurrentText("ALL MODULES")
         self.layout_combo.setCurrentIndex(0)
-        if self._web_view is not None:
-            self._web_view.page().runJavaScript("window.jaeReset();")
+        self.show_modules_only()
+
+    def _open_graph_json(self) -> None:
+        dlg = EvidenceJsonDialog(
+            "Dependency Graph",
+            {
+                "mode": self._current_vm.mode,
+                "technical_note": self._current_vm.technical_note,
+                "visible_elements": self._current_vm.elements,
+            },
+            parent=self,
+        )
+        dlg.exec()

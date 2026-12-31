@@ -214,7 +214,7 @@ def test_t06_desktop_shell_starts_without_java_maven_and_persists_settings(
         win.proceed_static_only()
         assert win.static_only_acknowledged is True
         assert win.profile_combo.currentText() == STATIC_ONLY_LABEL
-        assert win.tabs.currentWidget() is win.explorer_tab
+        assert win.tabs.currentWidget() is win.overview_tab
 
         # 3. Select project and save a profile via Settings tab
         fake_proj = tmp_path / "demo_proj"

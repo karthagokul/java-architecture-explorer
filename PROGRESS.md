@@ -158,3 +158,29 @@ Sequential execution status for [Java_Architecture_Explorer_Project_Plan.md](Jav
 - **Verification:**
   - `.\scripts\test.ps1 tests/integration/test_m2_architecture_validation.py tests/unit/test_t06_t07_gui_and_safety.py tests/integration/test_m4_e2e_acceptance.py -v`: **`13 passed in 24.88s`** (exit code `0`).
   - Live read-only benchmark on `C:\workspace\synthetic-java-upgrade`: **`Completed in 4.91s | UI event ticks while running=147 | worker_tid!=main_tid: True | deps=65`** (down from ~43s UI-thread freeze).
+
+---
+
+### UI Simplification & Progressive Disclosure Redesign
+
+- **Goal:** Reduce visual complexity so a user understands project status within 30 seconds while preserving every underlying analysis capability and expert evidence view.
+- **Implemented items (UI layer only — zero changes to analysis engine or snapshot schema):**
+  - Added deterministic, Qt-independent view-models in `src/java_architecture_explorer/ui/view_models.py` (`OverviewSummaryViewModel`, `GraphViewModel`, `GroupedDuplicateSummary`, `MigrationStatusRow`, `DetailCardSection`, `humanize_label`, `technical_tooltip`).
+  - Added shared progressive-disclosure dialogs in `src/java_architecture_explorer/ui/dialogs.py` (`EvidenceJsonDialog`, `DuplicateAndArtifactDetailsDialog`, `AdvancedSettingsDialog`).
+  - Added simplified Overview landing & executive dashboard in `src/java_architecture_explorer/ui/overview_view.py` (project folder selector, Java 8 / Java 21 profile selector, single primary **Analyze Project** CTA, optional **Advanced Settings** link, 8-metric post-analysis Summary Card with `Ready` / `Attention Required` / `Incomplete` badge, and grouped duplicate-class card).
+  - Replaced the 7-tab engineering console in `src/java_architecture_explorer/ui/main_window.py` with **4 primary sections**: `Overview`, `Dependencies`, `Java/WebLogic Migration`, and `Reports`, plus a global **Advanced Details** toggle.
+  - Simplified `src/java_architecture_explorer/ui/graph_view.py` so the default graph displays **only Maven modules and module-to-module relationships** with readable labels, automatic window fit/resize, hidden technical provenance (kept in tooltips), per-module **Expand dependencies**, and advanced-only **Show all libraries**.
+  - Replaced raw JSON panes across `explorer_views.py`, `graph_view.py`, and `analysis_views.py` with human-readable detail cards and optional **View Evidence JSON** buttons; replaced thousands of default duplicate-class rows with severity (`Critical`, `Important`, `Informational`) and library grouping (e.g. `"1,706 duplicate classes found across 12 libraries."`) plus an on-demand **Details...** dialog; added the 5-row `Area | Status | Explanation` table to `Java/WebLogic Migration`.
+  - Updated Light Theme card/tile/link styling in `src/java_architecture_explorer/ui/theme.py`.
+- **Tests added & verified:**
+  - Added `tests/unit/test_ui_simplification.py` (`6 passed`) covering: simple overview rendering & 4 primary sections, module-only default graph & progressive expansion, grouped duplicate-class summary (`1,706` across `12` libraries) & `Details` dialog, Java 8 / Java 21 / WebLogic / Runtime migration status table, Advanced Details expansion, and no raw JSON visible by default.
+  - Isolated host `JAVA_HOME`/`PATH` in 2 CLI readiness unit tests in `tests/unit/test_t03_toolchains.py` so the full suite is deterministic on machines with pre-installed JDKs.
+  - Full regression suite: `.\scripts\test.ps1 -v` — **`76 passed, 4 skipped in 142.93s`** (exit code `0`; the 4 skipped tests are Linux Bash integration tests on `win32`).
+  - Live read-only offscreen UI verification on `C:\workspace\synthetic-java-upgrade`:
+    - 4 primary tabs (`Overview`, `Dependencies`, `Java/WebLogic Migration`, `Reports`), readiness `ready_full`.
+    - Overview summary: `6 modules | 65 deps | 120 artifacts (5 top-level) | 41 java files | 1706 dups | compiler: source=1.8, target=1.8 | status: Attention Required`.
+    - Default graph: `modules_only` (`6` modules, `0` libraries visible out of `39`, `12` module relationships).
+    - Grouped duplicate classes: `"1,706 duplicate classes found across 16 libraries."` (`Critical: 1,175`, `Important: 325`, `Informational: 206`) collapsed into `17` grouped rows.
+    - Migration status table: `Java 8 profile: Ready`, `Java 21 profile: Ready`, `Compiler target: Attention (Project still targets Java 8)`, `WebLogic descriptors: Detected (Static descriptors found)`, `Runtime evidence: Not imported (No runtime logs supplied)`.
+    - Zero raw JSON visible by default; Advanced Details drawer hidden until toggled.
+- **Remaining issues:** Live Linux `x86_64` execution of the 4 skipped Bash integration tests and Linux Qt WebEngine runtime remains pending until run on a Linux host.
