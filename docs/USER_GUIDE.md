@@ -1,35 +1,64 @@
-# User Guide — Java Architecture Explorer
+# User Guide — Java Architecture Explorer (`v2.0.0`)
 
-## 1. Setup and Launch
+## Prerequisites
+
+- **Python 3.10 or newer** must be installed on your Windows or Linux machine (the repository does not bundle Python).
+- **No internet access and no `pip install`** are required. Only Python's standard library is used.
+- **Java and Maven are optional.** Static analysis of POMs, Java source files, existing JAR/WAR/EAR archives, and descriptors runs without Java or Maven.
+
+## Running an Analysis
 
 ### Windows (PowerShell)
 ```powershell
-git clone <repository-url>
-cd java-architecture-explorer
-.\scripts\bootstrap.ps1
-.\scripts\run.ps1
+.\scripts\run.ps1 analyze "C:\path\to\project" --profile java21 --output report.html
+```
+
+Or without the wrapper script:
+```powershell
+$env:PYTHONPATH = "src"
+python -m java_architecture_explorer analyze "C:\path\to\project" --profile java21 --output report.html
 ```
 
 ### Linux (Bash)
 ```bash
-git clone <repository-url>
-cd java-architecture-explorer
-bash scripts/bootstrap.sh
-bash scripts/run.sh
+bash scripts/run.sh analyze /path/to/project --profile java21 --output report.html
 ```
 
-- **Offline setup with wheelhouse:** pass `-Offline -Wheelhouse <dir>` (Windows) or `--offline --wheelhouse <dir>` (Linux).
-- **Static-only mode:** if neither Java nor Maven is installed, click **Proceed in Static-Only Mode** in the first-run wizard to inspect POMs, declared graphs, source packages, descriptors, and existing archives offline.
+Or directly:
+```bash
+PYTHONPATH=src python3 -m java_architecture_explorer analyze /path/to/project --profile java21 --output report.html
+```
 
-## 2. Managing Java 8 and Java 21 Profiles
+Open `report.html` locally in any web browser (works completely offline, even with JavaScript disabled).
 
-- Profiles are stored per-user outside the repository (`%LOCALAPPDATA%\JavaArchitectureExplorer\config\config.json` on Windows; `~/.config/java-architecture-explorer/config.json` on Linux).
-- Switching between `Java 8` and `Java 21` changes only application subprocesses (`JAVA_HOME`, `MAVEN_HOME`, `PATH`) and never alters global OS environment variables or the analyzed project.
-- Maven wrappers (`mvnw`/`mvnw.cmd`) are detected safely without automatic execution; unverified wrappers never produce `ready_full` status.
+## Optional Checks Using Existing Local Java / Maven Installations
 
-## 3. Running Analysis & Reading Evidence
+Check detected local installations without changing any settings:
+```powershell
+.\scripts\run.ps1 doctor
+```
 
-- **Read-only guarantee:** Default analysis never modifies source files, POMs, or Git branches.
-- **Consent-gated tools:** Maven goals (`dependency:tree -Dverbose`, `help:effective-pom`) and JDK tools (`jdeps`, `jdeprscan`) run only after explicit user consent. Offline mode (`-o`) is default and never silently retries online.
-- **Evidence distinctions:** Every result explicitly identifies whether it is `declared`, `maven_resolved`, `archive_observed`, `statically_inferred`, `runtime_observed`, or `unknown`.
-- **Snapshots & Exports:** Save runs to SQLite snapshots, compare two snapshots side-by-side (including complete vs partial coverage differences), and export offline HTML, versioned JSON, or formula-safe Unicode CSV reports.
+Run approved offline Maven dependency resolution and/or JDK API checks (`jdeps` / `jdeprscan`):
+```powershell
+.\scripts\run.ps1 analyze "C:\path\to\project" `
+  --profile java21 `
+  --approve-maven `
+  --approve-jdk-checks `
+  --java-home "C:\tools\jdk-21" `
+  --maven-path "C:\tools\apache-maven-3.9.9" `
+  --output report.html
+```
+
+If an approved Java or Maven tool is missing or incompatible, the analyzer explains the limitation, continues static analysis, writes the HTML report, and returns exit code `2` (partial analysis).
+
+## Supplying Optional Archives or Runtime Evidence
+
+```powershell
+.\scripts\run.ps1 analyze "C:\path\to\project" `
+  --artifacts "C:\builds\app.war" `
+  --server-inventory "C:\evidence\weblogic_libs.txt" `
+  --runtime-log "C:\evidence\server_startup.log" `
+  --json-output report.json `
+  --csv-output dependencies.csv `
+  --output report.html
+```

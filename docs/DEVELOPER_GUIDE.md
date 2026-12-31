@@ -1,24 +1,30 @@
-# Developer Guide — Java Architecture Explorer
+# Developer Guide — Java Architecture Explorer (`v2.0.0`)
 
-## Architecture Overview
+## Package Layout (`src/java_architecture_explorer/`)
 
-- `src/java_architecture_explorer/setup/`: Environment verification, per-user storage paths, cross-platform JDK/Maven discovery, checksum-verified portable installer (`catalog.py`, `installer.py`), machine-local `ProfileConfigStore`, and isolated `ProfileSwitchManager`.
-- `src/java_architecture_explorer/core/`: Typed `EvidenceRecord` / `Observation` contract, `SecretRedactor`, `defusedxml`-based `xml_safe`, consent-gated cancellable `run_safe_subprocess`, and per-user `AnalysisRunLogger`.
-- `src/java_architecture_explorer/analyzers/`: Read-only project discovery, POM/inheritance parser, consent-gated Maven resolver, build config inventory, JAR/WAR/EAR & bytecode (52/65) + multi-release duplicate inspector, syntax-aware Java source scanner, integration technology scanner, `jdeps`/`jdeprscan` compatibility adapters, Java 8/21 workflow, WebLogic descriptor parser, and runtime evidence importer.
-- `src/java_architecture_explorer/graph/`: NetworkX declared dependency graph and Maven `-Dverbose` transitive path/conflict mediation engine.
-- `src/java_architecture_explorer/storage/`: Atomic SQLite `SnapshotStore` with schema migrations (`v1 → v2`) and coverage-aware `compare_snapshots`.
-- `src/java_architecture_explorer/reporting/`: Offline CSP-locked HTML, versioned JSON (`1.0`), and formula-safe UTF-8-SIG CSV exporters.
-- `src/java_architecture_explorer/ui/`: PySide6 `MainWindow`, first-run setup wizard, `ProjectExplorerWidget`, and locally bundled Cytoscape.js `GraphExplorerWidget`.
-
-## Running Tests
-
-Always run tests via the project-local `.venv` scripts:
-- Windows: `.\scripts\test.ps1 -v`
-- Linux: `bash scripts/test.sh -v`
+- `__main__.py`, `cli.py` — `argparse` CLI (`analyze`, `doctor`, `--version`) and exit codes (`0`, `2`, `1`).
+- `pipeline.py` — Unified read-only analysis orchestrator and severity/library duplicate-class grouping.
+- `core/` — Pure-stdlib Expat-guarded XML parser (`xml_safe.py`), secret redactor (`redaction.py`), consent-gated bounded subprocess runner (`subprocess_runner.py`), evidence contract (`evidence.py`), and externalized run logs (`logging_utils.py`).
+- `analyzers/` — Maven project/module discovery, POM inheritance parser, compiler/build inventory, read-only `zipfile` archive inspector, bytecode & duplicate-class detector, Java source scanner, integration technology scanner, optional WebLogic descriptor inspector, optional runtime log importer, and optional consent-gated Maven/JDK adapters.
+- `graph/` — Pure-stdlib `SimpleDiGraph`, declared dependency graph, and Maven-resolved conflict/path analyzer.
+- `setup/` — Offline local Python/Java/Maven discovery, validation, and isolated profile switching (no downloads).
+- `storage/` — Optional atomic SQLite snapshot store (`v1 → v2` migration) and coverage-aware comparator.
+- `reporting/` — Inline SVG module relationship diagram (`svg_diagram.py`), 11-section standalone offline HTML report (`html_report.py`), and JSON/CSV exporters (`exporters.py`).
 
 ## Engineering Invariants
 
-1. Zero global third-party Python dependencies; pin every dependency in `requirements.lock`.
-2. Zero network requests or CDN calls during core analysis or graph rendering.
-3. Zero mutation of analyzed repositories (verified via SHA-256 directory manifests).
-4. Zero CI/CD pipelines, Dockerfiles, cloud services, telemetry, or external AI dependencies.
+1. **Python standard library only:** `pyproject.toml` declares `dependencies = []`. Never add third-party runtime or test dependencies.
+2. **Strict read-only behavior:** Never write inside an analyzed project folder or mutate global `PATH`/`JAVA_HOME`/`MAVEN_HOME`.
+3. **Zero network downloads:** Never download packages, JDKs, Maven, or remote web assets.
+4. **Honest evidence separation:** Keep declared POM data, Maven-resolved trees, observed archive contents, static inferences, and runtime logs distinct; never convert missing evidence into a pass.
+5. **Security:** Parse all XML through `core/xml_safe.py` (DTD/XXE/entity expansion forbidden), escape all HTML/SVG output, and redact secrets/credentials before writing reports or logs.
+
+## Running Tests
+
+```powershell
+# Windows
+.\scripts\test.ps1
+
+# Linux
+bash scripts/test.sh
+```

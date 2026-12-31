@@ -4,34 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "java-architecture-explorer"
-version = "1.0.0"
-description = "Read-only desktop application for analyzing Java/Maven architecture, dependencies, artifacts, Java compatibility, and optional WebLogic evidence."
+version = "2.0.0"
+description = "Offline, read-only Python standard-library CLI tool for analyzing Java/Maven projects and generating a self-contained HTML architecture report."
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
     { name = "Java Architecture Explorer Contributors" },
 ]
-dependencies = [
-    "PySide6>=6.7.0,<6.9.0",
-    "networkx>=3.2.1,<3.5.0",
-    "defusedxml>=0.7.1,<0.8.0",
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.2.0,<9.0.0",
-]
+dependencies = []
 
 [project.scripts]
-java-architecture-explorer = "java_architecture_explorer.app:main"
+java-architecture-explorer = "java_architecture_explorer.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-ra"

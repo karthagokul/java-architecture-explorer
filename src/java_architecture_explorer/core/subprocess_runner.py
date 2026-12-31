@@ -87,7 +87,12 @@ def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
                 check=False,
             )
         except Exception:
-            proc.kill()
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
     else:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)

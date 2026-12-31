@@ -1,67 +1,116 @@
-# Java Architecture Explorer (`v1.0.0`)
+# Java Architecture Explorer (`v2.0.0`)
 
-A read-only Windows and Linux Python desktop application for analyzing Java/Maven projects and visualizing their modules, dependencies, packaged artifacts, Java 8/21 compatibility, and optional WebLogic / runtime evidence.
+An offline, read-only **command-line tool** implemented strictly with **Python's standard library** that analyzes Java/Maven projects and generates one complete, self-contained HTML report.
 
-## Simplified 4-Section Desktop UX (Progressive Disclosure)
+No desktop GUI, no internet access, and no third-party Python packages (`pip install` is not required).
 
-The desktop interface is designed so a user can understand project status within 30 seconds while experts can still inspect all detailed evidence on demand:
+## Requirements
 
-1. **Overview:** Simple first screen (project folder selector, Java 8 / Java 21 profile selector, one primary **Analyze Project** button, and an optional **Advanced Settings** link). After analysis, displays an executive summary card (modules, dependencies, artifacts, Java files, duplicate classes, Java profile, compiler source/target, and overall status: `Ready`, `Attention Required`, or `Incomplete`) plus a grouped duplicate-classes summary (**Critical**, **Important**, **Informational** by library) with a **Details...** button for the full class-level list.
-2. **Dependencies:** Defaults to a clean **Maven module-only** architecture graph (auto-fitted with readable labels), an **Expand dependencies** action per selected module, a synchronized Dependency Tree & Table with readable detail cards (no raw JSON by default), and an advanced **Show all libraries** view.
-3. **Java/WebLogic Migration:** Displays a clear 5-row readiness status table (`Java 8 profile`, `Java 21 profile`, `Compiler target`, `WebLogic descriptors`, `Runtime evidence`) with readable finding cards and consent-gated verification actions.
-4. **Reports:** Save snapshots, compare Java 8 vs Java 21 runs using readable summary diffs, and export offline HTML, JSON, or CSV reports.
-
-Toggle **Advanced Details** (top-right or `View → Advanced Details`) or click **View Evidence JSON** on any detail card to inspect full library graphs, raw JSON evidence, Maven provenance, class-level duplicates, bytecode versions, WebLogic classloader rules, and full command output.
-
-## Implemented Capabilities (`T01 → T32`)
-
-- **M0 — Foundation & Self-Configuration (`T01–T07`):** Native Windows (`*.ps1`) and Linux (`*.sh`) bootstrap/run/test scripts, pinned `requirements.lock` inside project-local `.venv`, cross-platform JDK/Maven discovery (including `C:\tools` and bounded configurable search dirs), safe non-executing Maven wrapper detection, checksum-verified portable JDK/Maven installation assistant, switchable isolated `Java 8` / `Java 21` profiles, PySide6 desktop shell + first-run wizard, and core execution safety / evidence / redaction / XXE-safe XML contract.
-- **M1 — Maven Explorer (`T08–T14`):** Recursive Maven module discovery (reactor, conditional profile, unrelated POMs), POM/parent/BOM inheritance parser, NetworkX declared dependency graph, consent-gated offline-first Maven resolver (`dependency:tree -Dverbose`, `help:effective-pom`), transitive path & version conflict/mediation engine, and declared vs effective build configuration inventory.
-- **M2 — Interactive Architecture & Artifacts (`T15–T21`):** Locally bundled offline Cytoscape.js v3.30.4 graph view (MIT, SHA-256 verified, zero CDN, strict CSP, XSS-escaped), synchronized project tree / dependency table / evidence pane, JAR/WAR/EAR inspector (zip-bomb & path-traversal protected, verified coordinates without filename guessing), multi-release-safe duplicate class & bytecode `52`/`65` detector, syntax-aware Java source/package scanner, and evidence-backed REST/SOAP/OData/JMS/JDBC/JPA integration scanner.
-- **M3 — Java Compatibility & Optional Runtime Evidence (`T22–T26`):** Consent-gated `jdeps`/`jdeprscan` compatibility adapters (`jdeprscan` marked `not_supported` on Java 8), explicit 5-axis Java 8 vs Java 21 inspection workflow, safe WebLogic descriptor inspector (`web.xml`, `weblogic.xml`, `weblogic-application.xml`), and read-only server library & runtime log importer separating observed errors from inferred causes.
-- **M4 — Snapshots, Comparison, Reporting & Release (`T27–T32`):** Atomic SQLite `SnapshotStore` (`v1 → v2` schema migration), coverage-aware two-snapshot comparator (unverified/not-run sections never become false removals), offline HTML / versioned JSON / formula-safe Unicode CSV exporters with secret & host-path redaction, and full local acceptance test suite.
+- **Python 3.10 or newer** must be available on the machine (this repository does not bundle a Python runtime).
+- **Zero third-party Python packages** — uses only Python's standard library (`argparse`, `xml.etree.ElementTree`, `xml.parsers.expat`, `zipfile`, `sqlite3`, `html`, `json`, `pathlib`, `hashlib`, `subprocess`, `unittest`).
+- **Java and Maven are optional:** Static analysis works without Java or Maven installed. Existing local JDK/Maven installations can be used when explicitly approved for optional Maven dependency resolution or JDK compatibility checks.
 
 ## Quick Start
 
 ### Windows (PowerShell)
+
 ```powershell
-git clone <repository-url>
-cd java-architecture-explorer
-.\scripts\bootstrap.ps1
-.\scripts\run.ps1
-.\scripts\test.ps1
+# Using the helper script (checks Python 3.10+ and sets PYTHONPATH automatically):
+.\scripts\run.ps1 analyze "C:\path\to\java-project" --profile java21 --output report.html
+
+# Or directly with Python:
+$env:PYTHONPATH = "src"
+python -m java_architecture_explorer analyze "C:\path\to\java-project" --profile java21 --output report.html
 ```
 
 ### Linux (Bash)
+
 ```bash
-git clone <repository-url>
-cd java-architecture-explorer
-bash scripts/bootstrap.sh
-bash scripts/run.sh
+# Using the helper script:
+bash scripts/run.sh analyze /path/to/java-project --profile java21 --output report.html
+
+# Or directly with Python:
+PYTHONPATH=src python3 -m java_architecture_explorer analyze /path/to/java-project --profile java21 --output report.html
+```
+
+### Common CLI Options
+
+```text
+python -m java_architecture_explorer analyze <project_root> [OPTIONS]
+
+  -o, --output <file>           Output HTML report path (default: ./<project>-architecture-report.html)
+  -p, --profile <label>         Profile label, e.g. java8, java21 (default: static-only)
+  --maven-profiles <p1,p2>      Optional comma-separated active Maven POM profiles
+  --approve-maven               Explicitly approve running local Maven (-o dependency:tree, effective-pom)
+  --approve-jdk-checks          Explicitly approve running local jdeps / jdeprscan on archives
+  --java-home <path>            Explicit local JDK folder or java executable for approved checks
+  --maven-path <path>           Explicit local Maven folder or mvn executable for approved checks
+  --artifacts <path>            Additional JAR/WAR/EAR file or directory to inspect (repeatable)
+  --server-inventory <path>     Optional server library inventory file (read-only, repeatable)
+  --runtime-log <path>          Optional JVM or app-server runtime/classloading log (read-only, repeatable)
+  --json-output <file>          Optional redacted portable JSON report output
+  --csv-output <file>           Optional formula-safe UTF-8-SIG dependency CSV output
+  --save-snapshot               Persist normalized snapshot to local SQLite store
+  --timeout <seconds>           Timeout for approved external tool invocations (default: 120)
+  -v, --verbose                 Show step-by-step progress in the terminal
+```
+
+Inspect local Python, Java, and Maven availability without modifying anything:
+
+```powershell
+.\scripts\run.ps1 doctor
+```
+
+### Exit Codes
+
+- `0` — Complete analysis; standalone HTML report generated.
+- `2` — Partial analysis (for example, an approved optional Java/Maven check was unavailable or no POMs were found); static analysis completed and the HTML report was still generated.
+- `1` — Failure (invalid arguments, missing project folder, or unrecoverable error).
+
+## What the Standalone HTML Report Contains
+
+The generated HTML report is a **single offline file** with embedded CSS, an inline SVG Maven module relationship diagram, native `<details>`/`<summary>` expandable sections (fully readable even with JavaScript disabled), and lightweight vanilla JS search/filtering. It uses strict CSP (`default-src 'none'`), zero external URLs/CDNs/fonts, full HTML escaping, and automatic secret/host-path redaction.
+
+Sections included:
+
+1. **Project Summary** — status (`Ready`, `Attention Required`, `Incomplete`), counts, profile label, compiler source/target, bytecode summary, generation timestamp, and analyzer version.
+2. **Maven Modules & Module Relationships** — inline SVG module diagram + module inventory table.
+3. **Dependencies Grouped by Scope** — `compile`, `runtime`, `provided`, `test` with search, filter, and POM provenance.
+4. **Maven Parent, BOM & Compiler Configuration Findings** — compiler `source`/`target`/`release`, parent POMs, BOM imports, unresolved property expressions, and plugins.
+5. **Existing JAR, WAR & EAR Inventory** — read-only inspection via `zipfile` with verified coordinates from `pom.properties`/manifest (never guessed from filenames).
+6. **Java Class-File Versions** — bytecode major version distribution (`52` Java 8, `65` Java 21, etc.) and multi-release JAR entries.
+7. **Duplicate Classes Grouped by Library & Severity** — `Critical` (differing bytecode), `Important` (distinct libraries), `Informational` (same library across archives), plus expandable searchable full class list.
+8. **Detected Integration Technologies** — REST, SOAP, OData, JMS, JDBC, JPA/ORM with explicit evidence basis and credential redaction.
+9. **Optional Application-Server Findings** — WebLogic findings shown only when descriptors, server inventory, or runtime logs are detected/supplied.
+10. **Optional Java Compatibility & Maven Resolution Results** — approved `jdeps`/`jdeprscan` and Maven conflict/mediation findings with redacted command output.
+11. **Evidence Sources, Unknowns, Skipped Checks & Limitations** — explicit coverage status separating declared, Maven-resolved, archive-observed, statically inferred, and runtime-observed evidence.
+
+## Running Tests
+
+Uses Python's built-in `unittest` framework (no `pytest` required):
+
+```powershell
+# Windows
+.\scripts\test.ps1
+
+# Linux
 bash scripts/test.sh
 ```
 
-Offline installation with a local wheelhouse:
-- Windows: `.\scripts\bootstrap.ps1 -Offline -Wheelhouse "C:\path\to\wheelhouse"`
-- Linux: `bash scripts/bootstrap.sh --offline --wheelhouse /path/to/wheelhouse`
+## Safety Guarantees & Limitations
 
-## Key Guarantees & Known Limitations
-
-- **Read-only by default:** Never modifies analyzed source files, POMs, Git branches, or global `PATH`/`JAVA_HOME`/`MAVEN_HOME`.
-- **Offline & static-only capable:** Launches and performs static POM/source/descriptor/archive/graph/export workflows even without Java, Maven, or network access.
-- **No CI/CD, Docker, cloud, telemetry, or external AI services.**
-- **Platform verification note:** Windows `x86_64` acceptance tests are verified live; Linux `.sh` scripts passed `bash -n`, LF line-ending checks, and contract tests, and require a Linux `x86_64` host/VM for live OS runtime verification. See [RELEASE_NOTES.md](RELEASE_NOTES.md) and [PROGRESS.md](PROGRESS.md).
+- **Read-only:** Never modifies analyzed source files, POMs, Git state, or global `PATH`/`JAVA_HOME`/`MAVEN_HOME`.
+- **100% offline:** Never downloads Python packages, Java, Maven, or project dependencies.
+- **No silent execution:** Never runs Maven wrappers, Maven plugins, or JDK tools without explicit CLI approval (`--approve-maven` / `--approve-jdk-checks`).
+- **XML & archive hardening:** Expat safety validation disables DTD, XXE, and entity expansion before parsing; archive inspection blocks path traversal, zip bombs, excessive nesting, and excessive entry counts without extracting to disk.
+- **Platform verification note:** Windows test execution is verified live; Linux `.sh` scripts are verified for LF line endings and non-downloading contract checks and require a Linux host for live OS execution.
 
 ## Documentation
 
-- [Java_Architecture_Explorer_Project_Plan.md](Java_Architecture_Explorer_Project_Plan.md) — Authoritative specification (`T01 → T32`)
-- [docs/USER_GUIDE.md](docs/USER_GUIDE.md) — Setup, profile switching, analysis workflow, exports
-- [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) — Architecture, module layout, invariants, testing
-- [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md) — OS, Python, JDK/Maven pairings, limits
-- [docs/TOOLCHAIN_ACQUISITION_POLICY.md](docs/TOOLCHAIN_ACQUISITION_POLICY.md) — Distributions, checksums, per-user storage
-- [docs/DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md) — Scope, read-only policy, evidence contract, security
-- [docs/TEST_POLICY.md](docs/TEST_POLICY.md) — Test tiers and acceptance matrix
-- [docs/LINUX_PREREQUISITES.md](docs/LINUX_PREREQUISITES.md) — Distro Qt/venv packages and cleanup instructions
-- [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md) — Bundled & pinned third-party licenses
-- [RELEASE_NOTES.md](RELEASE_NOTES.md) — v1.0.0 verified features and known limitations
-- [PROGRESS.md](PROGRESS.md) — Complete task-by-task execution and test record
+- [Java_Architecture_Explorer_Project_Plan.md](Java_Architecture_Explorer_Project_Plan.md) — Current CLI-only plan (`C01 → C10`) and rationale for removing the v1.0 GUI
+- [PROGRESS.md](PROGRESS.md) — Implementation and test verification log
+- [docs/USER_GUIDE.md](docs/USER_GUIDE.md) — CLI usage, optional Java/Maven checks, and report walkthrough
+- [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) — Stdlib architecture, invariants, and testing
+- [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md) — Supported platforms, Python baseline, and safety limits
+- [docs/DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md) — Offline policy, evidence separation, and security model
+- [docs/TEST_POLICY.md](docs/TEST_POLICY.md) — `unittest` suite structure and verification standards

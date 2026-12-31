@@ -6,13 +6,12 @@ import dataclasses
 import re
 from typing import Any
 
-import networkx as nx
-
 from java_architecture_explorer.core.evidence import (
     EvidenceRecord,
     EvidenceSource,
     ObservationStatus,
 )
+from java_architecture_explorer.graph.simple_graph import SimpleDiGraph
 
 _TREE_BRANCH_RE = re.compile(r"^((?:\|\s{2}|\s{3})*)(\+-|\\-)\s+(.+)$")
 _ROOT_COORD_RE = re.compile(r"^([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([^\s:]+)$")
@@ -187,7 +186,7 @@ class ResolvedDependencyAnalyzer:
         self.edges = edges
         self.verbose_evidence_present = verbose_evidence_present
 
-        self.resolved_graph = nx.DiGraph()
+        self.resolved_graph = SimpleDiGraph()
         for root in module_roots:
             self.resolved_graph.add_node(root, node_type="module", evidence_source=EvidenceSource.MAVEN_RESOLVED.value)
         for edge in edges:
@@ -318,7 +317,7 @@ class ResolvedDependencyAnalyzer:
             for root in self.module_roots:
                 if root == library_ga or root not in self.resolved_graph:
                     continue
-                for path in nx.all_simple_paths(self.resolved_graph, source=root, target=library_ga, cutoff=15):
+                for path in self.resolved_graph.all_simple_paths(root, library_ga, cutoff=15):
                     tup = tuple(path)
                     if len(tup) == 2:
                         direct_paths.append(tup)

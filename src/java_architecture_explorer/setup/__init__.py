@@ -1,12 +1,5 @@
-"""Toolchain discovery, approved acquisition, environment verification, and profile management."""
+"""Offline local toolchain discovery, environment verification, and profile management."""
 
-from java_architecture_explorer.setup.catalog import (
-    SUPPORTED_CATALOG,
-    ToolchainArtifact,
-    find_catalog_artifact,
-    get_catalog_for_platform,
-    manual_installation_instructions,
-)
 from java_architecture_explorer.setup.config_store import (
     AppConfig,
     ConfigStoreError,
@@ -17,16 +10,6 @@ from java_architecture_explorer.setup.environment import (
     EnvironmentReadiness,
     ImportCheckResult,
     evaluate_environment,
-)
-from java_architecture_explorer.setup.installer import (
-    ArchiveSafetyError,
-    InstallConsentRequest,
-    InstallResult,
-    ToolchainInstaller,
-    compute_checksum,
-    parse_checksum_file,
-    safe_extract_archive,
-    verify_archive_checksum,
 )
 from java_architecture_explorer.setup.manager import ToolchainManager
 from java_architecture_explorer.setup.paths import AppStoragePaths, resolve_app_storage_paths
@@ -63,6 +46,9 @@ __all__ = [
     "JavaInstallation",
     "MavenInstallation",
     "ProfileConfigStore",
+    "ProfileExecutionContext",
+    "ProfileSwitchManager",
+    "RuntimeVersionDistinction",
     "ToolchainCompatibilityResult",
     "ToolchainManager",
     "ToolchainProfile",

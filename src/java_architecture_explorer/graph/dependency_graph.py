@@ -1,19 +1,18 @@
-"""NetworkX static declared dependency graph model (T10)."""
+"""Pure-stdlib static declared dependency graph model."""
 
 from __future__ import annotations
 
 import dataclasses
 from typing import Any
 
-import networkx as nx
-
-from java_architecture_explorer.analyzers.pom_parser import DeclaredDependency, ParsedPom
+from java_architecture_explorer.analyzers.pom_parser import ParsedPom
 from java_architecture_explorer.analyzers.project_discovery import ProjectStructure
 from java_architecture_explorer.core.evidence import (
     EvidenceRecord,
     EvidenceSource,
     ObservationStatus,
 )
+from java_architecture_explorer.graph.simple_graph import SimpleDiGraph
 
 
 @dataclasses.dataclass(frozen=True)
@@ -37,9 +36,9 @@ class DependencyPathResult:
 
 
 class DeclaredDependencyGraph:
-    """Static NetworkX DiGraph separating internal modules from external declared libraries."""
+    """Static directed graph separating internal modules from external declared libraries."""
 
-    def __init__(self, graph: nx.DiGraph, internal_module_ids: set[str]) -> None:
+    def __init__(self, graph: SimpleDiGraph, internal_module_ids: set[str]) -> None:
         self.graph = graph
         self.internal_module_ids = frozenset(internal_module_ids)
 
@@ -49,7 +48,7 @@ class DeclaredDependencyGraph:
         parsed_poms: dict[str, ParsedPom],
         project_structure: ProjectStructure | None = None,
     ) -> DeclaredDependencyGraph:
-        g = nx.DiGraph()
+        g = SimpleDiGraph()
         internal_ids = set(parsed_poms.keys())
 
         for mod_id, pom in parsed_poms.items():
@@ -67,7 +66,6 @@ class DeclaredDependencyGraph:
                 evidence_source=EvidenceSource.DECLARED.value,
             )
 
-        # Include parent -> child reactor module hierarchy edges when structure is supplied
         if project_structure is not None:
             for edge in project_structure.module_edges:
                 if edge.parent_module_id in g and edge.child_module_id in g:
@@ -170,7 +168,7 @@ class DeclaredDependencyGraph:
         for start in starts:
             if start not in self.graph or start == target_id:
                 continue
-            for path in nx.all_simple_paths(self.graph, source=start, target=target_id, cutoff=cutoff):
+            for path in self.graph.all_simple_paths(start, target_id, cutoff=cutoff):
                 found_paths.append(tuple(path))
 
         unique_paths = tuple(dict.fromkeys(found_paths))
@@ -181,25 +179,21 @@ class DeclaredDependencyGraph:
             is_exhaustive=False,
             limitation=(
                 "Static declared graph includes only project POM declarations and internal module "
-                "edges; external transitive dependencies require consent-gated Maven resolution."
+                "edges; external transitive dependencies require approved Maven resolution."
             ),
         )
 
-    def to_cytoscape_elements(self) -> dict[str, list[dict[str, Any]]]:
-        """Export nodes and edges in Cytoscape.js elements format."""
-        nodes = [
+    def module_only_elements(self) -> dict[str, list[dict[str, Any]]]:
+        """Return only internal Maven module nodes and module-to-module edges."""
+        mod_nodes = [
             {"data": {"id": node_id, "label": node_id, **attrs}}
             for node_id, attrs in self.graph.nodes(data=True)
+            if attrs.get("node_type") == "module"
         ]
-        edges = [
-            {
-                "data": {
-                    "id": f"{src}->{dst}",
-                    "source": src,
-                    "target": dst,
-                    **attrs,
-                }
-            }
+        mod_ids = {n["data"]["id"] for n in mod_nodes}
+        mod_edges = [
+            {"data": {"id": f"{src}->{dst}", "source": src, "target": dst, **attrs}}
             for src, dst, attrs in self.graph.edges(data=True)
+            if src in mod_ids and dst in mod_ids
         ]
-        return {"nodes": nodes, "edges": edges}
+        return {"nodes": mod_nodes, "edges": mod_edges}

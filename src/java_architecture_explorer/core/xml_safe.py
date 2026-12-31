@@ -1,37 +1,85 @@
-"""Safe XML parsing wrapper disabling DTD, XXE, and entity expansion attacks (T07)."""
+"""Safe XML parsing using Python's standard library with DTD, XXE, and entity expansion disabled."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-import xml.etree.ElementTree as StdET
+import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
-from defusedxml import DefusedXmlException
-import defusedxml.ElementTree as DefusedET
+DEFAULT_MAX_XML_BYTES = 25 * 1024 * 1024  # 25 MiB safety cap
 
 
 class UnsafeXMLError(RuntimeError):
-    """Raised when an XML document contains unsafe DTD/XXE/entity constructs or invalid syntax."""
+    """Raised when an XML document contains unsafe DTD/XXE/entity constructs, exceeds limits, or is malformed."""
 
 
-def safe_parse_xml_string(xml_text: str, source_label: str = "<memory>") -> StdET.Element:
-    """Parse XML text safely with DTD, entity expansion, and external entities forbidden."""
+def _validate_xml_bytes_safe(raw: bytes, source_label: str) -> None:
+    """Run an Expat safety pass forbidding DTD, entity declarations, notations, and external entities."""
+    parser = expat.ParserCreate()
     try:
-        return DefusedET.fromstring(
-            xml_text,
-            forbid_dtd=True,
-            forbid_entities=True,
-            forbid_external=True,
-        )
-    except DefusedXmlException as exc:
+        parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    except AttributeError:  # pragma: no cover
+        pass
+
+    def _forbid_dtd(
+        doctype_name: str, system_id: str | None, public_id: str | None, has_internal_subset: bool
+    ) -> None:
         raise UnsafeXMLError(
-            f"Blocked unsafe XML construct in '{source_label}': {type(exc).__name__}: {exc}"
-        ) from exc
-    except StdET.ParseError as exc:
+            f"Blocked unsafe XML DTD declaration ('{doctype_name}') in '{source_label}'."
+        )
+
+    def _forbid_entity(*_args: Any) -> None:
+        raise UnsafeXMLError(f"Blocked unsafe XML entity declaration in '{source_label}'.")
+
+    def _forbid_unparsed(*_args: Any) -> None:
+        raise UnsafeXMLError(f"Blocked unsafe unparsed XML entity in '{source_label}'.")
+
+    def _forbid_external(*_args: Any) -> int:
+        raise UnsafeXMLError(f"Blocked external XML entity reference in '{source_label}'.")
+
+    def _forbid_notation(*_args: Any) -> None:
+        raise UnsafeXMLError(f"Blocked unsafe XML notation declaration in '{source_label}'.")
+
+    parser.StartDoctypeDeclHandler = _forbid_dtd
+    parser.EntityDeclHandler = _forbid_entity
+    parser.UnparsedEntityDeclHandler = _forbid_unparsed
+    parser.ExternalEntityRefHandler = _forbid_external
+    parser.NotationDeclHandler = _forbid_notation
+
+    try:
+        parser.Parse(raw, True)
+    except UnsafeXMLError:
+        raise
+    except expat.ExpatError as exc:
         raise UnsafeXMLError(f"Malformed XML in '{source_label}': {exc}") from exc
 
 
-def safe_parse_xml_file(file_path: Path, max_bytes: int = 25 * 1024 * 1024) -> StdET.Element:
+def safe_parse_xml_string(
+    xml_text: str,
+    source_label: str = "<memory>",
+    *,
+    max_bytes: int = DEFAULT_MAX_XML_BYTES,
+) -> ET.Element:
+    """Parse XML text safely with DTD, entity expansion, and external entities strictly forbidden."""
+    raw = xml_text.encode("utf-8")
+    if len(raw) > max_bytes:
+        raise UnsafeXMLError(
+            f"XML document '{source_label}' exceeds size safety limit ({len(raw)} > {max_bytes} bytes)."
+        )
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    _validate_xml_bytes_safe(raw, source_label)
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise UnsafeXMLError(f"Malformed XML in '{source_label}': {exc}") from exc
+
+
+def safe_parse_xml_file(
+    file_path: Path,
+    max_bytes: int = DEFAULT_MAX_XML_BYTES,
+) -> ET.Element:
     """Read and safely parse an XML file with size bounds and XXE/DTD protection."""
     try:
         size = file_path.stat().st_size
@@ -46,21 +94,12 @@ def safe_parse_xml_file(file_path: Path, max_bytes: int = 25 * 1024 * 1024) -> S
     except OSError as exc:
         raise UnsafeXMLError(f"Failed to read XML file '{file_path}': {exc}") from exc
 
-    # Strip UTF-8 BOM if present
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
+    _validate_xml_bytes_safe(raw, str(file_path))
     try:
-        return DefusedET.fromstring(
-            raw,
-            forbid_dtd=True,
-            forbid_entities=True,
-            forbid_external=True,
-        )
-    except DefusedXmlException as exc:
-        raise UnsafeXMLError(
-            f"Blocked unsafe XML construct in '{file_path}': {type(exc).__name__}: {exc}"
-        ) from exc
-    except StdET.ParseError as exc:
+        return ET.fromstring(raw)
+    except ET.ParseError as exc:
         raise UnsafeXMLError(f"Malformed XML in '{file_path}': {exc}") from exc
 
 

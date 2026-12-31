@@ -1,4 +1,4 @@
-"""NetworkX dependency/module graph model, paths, and conflict mediation (T10, T12)."""
+"""Pure-stdlib dependency/module graph model, paths, and conflict mediation."""
 
 from java_architecture_explorer.graph.conflict_analyzer import (
     LibraryConflictReport,
@@ -10,6 +10,7 @@ from java_architecture_explorer.graph.dependency_graph import (
     DeclaredDependencyGraph,
     DependencyPathResult,
 )
+from java_architecture_explorer.graph.simple_graph import SimpleDiGraph
 
 __all__ = [
     "DeclaredDependencyGraph",
@@ -18,4 +19,5 @@ __all__ = [
     "ResolvedDependencyAnalyzer",
     "ResolvedDependencyEdge",
     "ResolvedDependencyNode",
+    "SimpleDiGraph",
 ]
